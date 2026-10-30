@@ -14,7 +14,6 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'No documents provided' }, { status: 400 });
     }
 
-    // 🔥 Dynamically adjust extraction instructions based on the selected tab
     let extractionInstruction = `Extract a broad, representative sample of 15-20 questions across all sections.`;
     if (subject !== 'All Subjects') {
       extractionInstruction = `CRITICAL INSTRUCTION: You MUST extract EVERY SINGLE QUESTION exclusively from the ${subject.toUpperCase()} section of this booklet. Do not skip any questions in this section. Do not extract questions from other subjects.`;
@@ -60,8 +59,8 @@ Return ONLY a valid JSON object matching this exact schema:
       model: 'gemini-3.5-flash-lite', 
       generationConfig: {
         responseMimeType: "application/json",
-        maxOutputTokens: 8192, // Generous ceiling for dense text
-        temperature: 0.1,      // Kept low for accurate extraction
+        maxOutputTokens: 8192,
+        temperature: 0.1,
       }
     });
 
@@ -69,7 +68,6 @@ Return ONLY a valid JSON object matching this exact schema:
     const response = await result.response;
     let rawContent = response.text().trim();
     
-    // Clean up JSON parsing
     rawContent = rawContent.replace(/```json/gi, '').replace(/```/gi, '').trim();
     const parsedData = JSON.parse(rawContent);
 

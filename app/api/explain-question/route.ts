@@ -1,13 +1,8 @@
 import { NextResponse } from 'next/server';
-import Groq from 'groq-sdk';
+import { GoogleGenerativeAI } from '@google/generative-ai';
 
-export const maxDuration = 30;
+export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
-
-// 🔥 Initialize Groq using the key already in your .env.local
-const groq = new Groq({
-  apiKey: process.env.GROQ_API_KEY,
-});
 
 export async function POST(req: Request) {
   try {
@@ -17,33 +12,66 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Question text is required' }, { status: 400 });
     }
 
-    const prompt = `You are an expert tutor. A student has asked for an explanation of the following ${topic} question.
-Question: "${questionText}"
-Provided Hint: "${hint}"
+    const systemPrompt = `You are an expert JEE/SAT/CET tutor. Provide a clear, concise, step-by-step explanation and final answer for the given question.
+Formatting rules:
+- Use $...$ for inline math and $$...$$ for block equations.
+- Do NOT use \\( ... \\) or \\[ ... \\] delimiters.
+- Keep the derivation structured with numbered steps.`;
 
-Provide a clear, step-by-step explanatory answer. Do not just give the final answer—guide the student through the concepts and methodology required to solve it.
+    const userPrompt = `Topic: ${topic || 'General'}\nQuestion: ${questionText}\nHint: ${hint || 'None'}\n\nProvide the step-by-step solution:`;
 
-Return ONLY a valid JSON object matching this exact schema:
-{
-  "explanation": "Your detailed, step-by-step explanation here (formatted as a clean, readable string using LaTeX for math equations if needed)..."
-}`;
+    // 1. Try Groq first if GROQ_API_KEY is configured
+    if (process.env.GROQ_API_KEY) {
+      const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${process.env.GROQ_API_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: 'openai/gpt-oss-120b',
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt }
+          ],
+          temperature: 0.2,
+          max_tokens: 2048,
+        }),
+      });
 
-    // 🔥 Call the Groq API with your requested OSS model
-    const chatCompletion = await groq.chat.completions.create({
-      messages: [{ role: 'user', content: prompt }],
-      model: 'gpt-oss-120b', // The requested model
-      response_format: { type: 'json_object' }, // Ensures the output doesn't break your frontend parsing
-      temperature: 0.2,
+      if (groqRes.ok) {
+        const groqData = await groqRes.json();
+        const explanation = groqData.choices?.[0]?.message?.content;
+        if (explanation) {
+          return NextResponse.json({ explanation });
+        }
+      } else {
+        console.warn('Groq request failed, falling back to Gemini:', await groqRes.text());
+      }
+    }
+
+    // 2. Fallback to Gemini
+    if (!process.env.GEMINI_API_KEY) {
+      throw new Error('Neither GROQ_API_KEY nor GEMINI_API_KEY is configured on the server.');
+    }
+
+    const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+    const model = genAI.getGenerativeModel({
+      model: 'gemini-3.5-flash-lite',
+      generationConfig: {
+        temperature: 0.2,
+        maxOutputTokens: 2048,
+      },
     });
 
-    const rawContent = chatCompletion.choices[0]?.message?.content || '{}';
-    const parsedData = JSON.parse(rawContent);
+    const result = await model.generateContent(`${systemPrompt}\n\n${userPrompt}`);
+    const explanation = result.response.text();
 
-    return NextResponse.json({ explanation: parsedData.explanation });
+    return NextResponse.json({ explanation });
   } catch (error: any) {
-    console.error('Explanation error:', error);
+    console.error('Explain question error:', error);
     return NextResponse.json(
-      { error: error.message || 'Failed to generate explanation.' },
+      { error: error.message || 'Failed to generate explanation' },
       { status: 500 }
     );
   }

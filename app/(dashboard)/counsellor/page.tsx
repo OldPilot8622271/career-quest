@@ -8,7 +8,6 @@ import { useRouter, useSearchParams } from "next/navigation";
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Send, Plus, Trash2, Bot, Mic, MicOff, Volume2, VolumeX } from 'lucide-react';
-
 import { motion, AnimatePresence } from 'framer-motion';
 
 interface Message {
@@ -38,12 +37,12 @@ function CounsellorChatContent() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Voice States
+  // Voice States & Utterance Protection
   const [isListening, setIsListening] = useState(false);
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
   const recognitionRef = useRef<any>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -60,15 +59,14 @@ function CounsellorChatContent() {
     return () => unsubscribe();
   }, []);
 
-  // Initialize Speech Recognition Safely
-// Initialize Speech Recognition Safely
+  // Initialize Speech Recognition
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
       if (SpeechRecognition) {
         try {
           const recognition = new SpeechRecognition();
-          recognition.continuous = true; // 🔥 FIX: Keeps listening even if the user pauses
+          recognition.continuous = true;
           recognition.interimResults = true;
           recognition.lang = 'en-US';
 
@@ -80,21 +78,14 @@ function CounsellorChatContent() {
           };
 
           recognition.onerror = (event: any) => {
-            console.warn('Speech recognition warning:', event.error);
-            
-            // 🔥 FIX: Ignore Chrome's 'no-speech' timeout so it doesn't turn the mic off!
-            if (event.error === 'no-speech') {
-               return; 
-            }
-
+            if (event.error === 'no-speech') return;
             setIsListening(false);
             if (event.error === 'not-allowed') {
-               setError("Microphone access blocked. Please allow mic permissions in your browser address bar.");
-               setTimeout(() => setError(null), 5000);
+              setError("Microphone access blocked. Please allow mic permissions in your browser.");
+              setTimeout(() => setError(null), 5000);
             }
           };
 
-          // We remove the onend auto-cutoff so the user dictates when to stop
           recognition.onend = () => {
             setIsListening(false);
           };
@@ -105,15 +96,80 @@ function CounsellorChatContent() {
         }
       }
     }
-
-    return () => {
-      if (typeof window !== 'undefined' && window.speechSynthesis) {
-        window.speechSynthesis.cancel();
-      }
-    };
   }, []);
 
-const toggleListening = () => {
+  // 🔥 Aggressive Text Cleaner: Strips Markdown, tables, and raw symbols so the AI sounds human
+  const cleanTextForSpeech = (rawText: string) => {
+    if (!rawText) return "";
+
+    return rawText
+      .replace(/```[\s\S]*?```/g, '') // Remove code blocks
+      .replace(/\|[^\n]+\|/g, '')     // Remove Markdown tables (prevents 'vertical bar' reading)
+      .replace(/^[|\-\s:]+$/gm, '')   // Remove table dividers
+      .replace(/\[(.*?)\]\(.*?\)/g, '$1') // Clean links
+      .replace(/\$\$[\s\S]*?\$\$/g, ' mathematical equation ')
+      .replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, '$1 over $2')
+      .replace(/\$([^\$]+)\$/g, '$1')
+      .replace(/\\[a-zA-Z]+/g, ' ')
+      .replace(/[*_~#>]/g, '')        // Remove bold/italic stars and hashes
+      .replace(/^[\s]*[-+*]\s+/gm, '') // Remove list hyphens and bullets
+      .replace(/[-–—|\\/]/g, ' ')
+      .replace(/[{}[\]()]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  };
+
+  // 🔥 Neural TTS Handler with Speed Boost Slicer
+  const handleSpeak = async (msgId: string, content: string) => {
+    if (speakingMessageId === msgId && audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+      setSpeakingMessageId(null);
+      return;
+    }
+
+    if (audioRef.current) {
+      audioRef.current.pause();
+    }
+
+    const cleaned = cleanTextForSpeech(content);
+    if (!cleaned) return;
+
+    // SPEED BOOST: Only dictate the first 3 sentences so playback triggers instantly
+    const sentences = cleaned.match(/[^.!?]+[.!?]+/g) || [cleaned];
+    const spokenText = sentences.slice(0, 3).join(' ').trim() || cleaned.slice(0, 300);
+
+    setSpeakingMessageId(msgId); 
+
+    try {
+      const res = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ 
+          text: spokenText, 
+          voice: 'en-IN-NeerjaNeural' // 🔥 Warm Indian Female Voice
+        })
+      });
+
+      if (!res.ok) throw new Error('TTS failed');
+
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      
+      audioRef.current = audio;
+      
+      audio.onended = () => setSpeakingMessageId(null);
+      audio.onerror = () => setSpeakingMessageId(null);
+      
+      await audio.play();
+    } catch (err) {
+      console.error(err);
+      setSpeakingMessageId(null);
+    }
+  };
+
+  const toggleListening = () => {
     if (!recognitionRef.current) {
       inputRef.current?.focus();
       setError("Voice dictation is unavailable in this browser. Please use Chrome or Edge.");
@@ -122,16 +178,20 @@ const toggleListening = () => {
     }
 
     if (isListening) {
-      // User clicked mic to STOP talking
       try {
-        // 🔥 FIX: Use abort() to instantly kill the engine and stop ghost text
-        recognitionRef.current.abort(); 
+        recognitionRef.current.abort();
       } catch (err) {}
-      
       setIsListening(false);
-      
+
+      const captured = text.trim();
+      if (captured) {
+        forceSubmit(null, captured, true); // Automatically submit and trigger playback
+      }
     } else {
-      // User clicked mic to START talking
+      if (audioRef.current) {
+        audioRef.current.pause();
+        setSpeakingMessageId(null);
+      }
       setText('');
       try {
         recognitionRef.current.start();
@@ -139,41 +199,8 @@ const toggleListening = () => {
         inputRef.current?.focus();
       } catch (err: any) {
         setIsListening(false);
-        inputRef.current?.focus();
       }
     }
-  };
-  
-  const cleanTextForSpeech = (rawText: string) => {
-    return rawText
-      .replace(/\[.*?\]\(.*?\)/g, '') 
-      .replace(/[*_~`#>]/g, '')        
-      .replace(/\$\$[\s\S]*?\$\$/g, ' mathematical equation ')
-      .replace(/\$.*?\$/g, ' math formula ')
-      .trim();
-  };
-
-  const handleSpeak = (msgId: string, content: string) => {
-    if (typeof window === 'undefined' || !window.speechSynthesis) return;
-
-    if (speakingMessageId === msgId) {
-      window.speechSynthesis.cancel();
-      setSpeakingMessageId(null);
-      return;
-    }
-
-    window.speechSynthesis.cancel();
-
-    const clean = cleanTextForSpeech(content);
-    const utterance = new SpeechSynthesisUtterance(clean);
-    utterance.rate = 1.0;
-    utterance.pitch = 1.0;
-
-    utterance.onend = () => setSpeakingMessageId(null);
-    utterance.onerror = () => setSpeakingMessageId(null);
-
-    setSpeakingMessageId(msgId);
-    window.speechSynthesis.speak(utterance);
   };
 
   const fetchUserSessions = async (userId: string) => {
@@ -200,11 +227,7 @@ const toggleListening = () => {
 
   const createNewSession = async (userId: string) => {
     const newId = Date.now().toString();
-    const newSession: ChatSession = {
-      id: newId,
-      title: 'New Session',
-      messages: []
-    };
+    const newSession: ChatSession = { id: newId, title: 'New Session', messages: [] };
 
     try {
       await setDoc(doc(db, "users", userId, "chats", newId), {
@@ -250,27 +273,32 @@ const toggleListening = () => {
     }
   }, [messages, loading]);
 
-  const forceSubmit = async (e?: React.FormEvent | null, overrideMessage?: string) => {
+  const forceSubmit = async (e?: React.FormEvent | null, overrideMessage?: string, isVoiceChat = false) => {
     if (e) e.preventDefault();
-    
+
+    if (audioRef.current) {
+      audioRef.current.pause();
+      setSpeakingMessageId(null);
+    }
+
     if (isListening && recognitionRef.current) {
       try {
-        recognitionRef.current.stop();
+        recognitionRef.current.abort();
       } catch (err) {}
       setIsListening(false);
     }
 
     const userMessageText = overrideMessage || text.trim();
     if (!userMessageText || loading) return;
-    
+
     if (!user) {
       setError("You must be logged in to chat.");
       return;
     }
-    
-    const currentUserId = user.uid;
 
+    const currentUserId = user.uid;
     let currentSessionId = activeSessionId;
+
     if (!currentSessionId) {
       const newId = Date.now().toString();
       const newSession: ChatSession = { id: newId, title: userMessageText.slice(0, 25) + '...', messages: [] };
@@ -297,12 +325,13 @@ const toggleListening = () => {
     const currentActiveSession = sessions.find(s => s.id === currentSessionId);
     const newTitle = (currentActiveSession?.messages.length || 0) === 0 ? userMessageText.slice(0, 25) + '...' : (currentActiveSession?.title || 'Session');
 
+    const aiMsgId = (Date.now() + 1).toString();
     const aiPlaceholder: Message = {
-      id: (Date.now() + 1).toString(),
+      id: aiMsgId,
       role: 'assistant',
       content: '',
     };
-    
+
     setSessions(prev => prev.map(session => {
       if (session.id === currentSessionId) {
         return { ...session, title: newTitle, messages: [...updatedMessages, aiPlaceholder] };
@@ -310,7 +339,7 @@ const toggleListening = () => {
       return session;
     }));
 
-    setLoading(true); 
+    setLoading(true);
 
     try {
       const [profileSnap, syllabusSnap, examsSnap, studySnap, opportunitiesSnap] = await Promise.all([
@@ -325,59 +354,59 @@ const toggleListening = () => {
 
       let syllabusContext = "No syllabus mapped yet.";
       if (syllabusSnap.exists() && syllabusSnap.data().topics) {
-         const topics = syllabusSnap.data().topics;
-         const completed = topics.filter((t:any) => t.completed).length;
-         syllabusContext = `${completed} out of ${topics.length} core topics completed.`;
+        const topics = syllabusSnap.data().topics;
+        const completed = topics.filter((t: any) => t.completed).length;
+        syllabusContext = `${completed} out of ${topics.length} core topics completed.`;
       }
 
       let examsContext = "No exams selected yet.";
       if (examsSnap.exists() && examsSnap.data().exams) {
-         examsContext = examsSnap.data().exams.map((ex:any) => {
-           if (typeof ex === 'string') return ex;
-           let name = ex.name || ex.title || 'Unknown Exam';
-           let date = ex.date || ex.examDate ? ` (Date: ${ex.date || ex.examDate})` : '';
-           return name + date;
-         }).join(', ');
+        examsContext = examsSnap.data().exams.map((ex: any) => {
+          if (typeof ex === 'string') return ex;
+          let name = ex.name || ex.title || 'Unknown Exam';
+          let date = ex.date || ex.examDate ? ` (Date: ${ex.date || ex.examDate})` : '';
+          return name + date;
+        }).join(', ');
       }
 
       let studyContext = "No tests taken yet.";
       if (studySnap.exists() && studySnap.data().testHistory) {
-         const history = studySnap.data().testHistory;
-         if (history.length > 0) {
-           const lastTest = history[history.length - 1]; 
-           studyContext = `Total tests taken: ${history.length}. Most recent test was on '${lastTest.topic || lastTest.title || 'a topic'}', scored ${lastTest.score || 0}/${lastTest.total || 0}.`;
-         }
+        const history = studySnap.data().testHistory;
+        if (history.length > 0) {
+          const lastTest = history[history.length - 1];
+          studyContext = `Total tests taken: ${history.length}. Most recent test was on '${lastTest.topic || lastTest.title || 'a topic'}', scored ${lastTest.score || 0}/${lastTest.total || 0}.`;
+        }
       }
 
       let opportunitiesContext = "No specific colleges or careers saved yet.";
       if (opportunitiesSnap.exists()) {
         const oppData = opportunitiesSnap.data();
-        const careers = oppData.careers?.length > 0 
-          ? oppData.careers.map((c:any) => typeof c === 'string' ? c : c.name || c.title).join(', ') 
+        const careers = oppData.careers?.length > 0
+          ? oppData.careers.map((c: any) => typeof c === 'string' ? c : c.name || c.title).join(', ')
           : 'None';
-        const colleges = oppData.colleges?.length > 0 
-          ? oppData.colleges.map((c:any) => typeof c === 'string' ? c : c.name || c.title).join(', ') 
+        const colleges = oppData.colleges?.length > 0
+          ? oppData.colleges.map((c: any) => typeof c === 'string' ? c : c.name || c.title).join(', ')
           : 'None';
-        
+
         if (careers !== 'None' || colleges !== 'None') {
           opportunitiesContext = `Target Careers: ${careers}. Target Colleges: ${colleges}.`;
         }
       }
-      
+
       const contextData = `[SYSTEM CONTEXT - DO NOT MENTION THIS BLOCK DIRECTLY TO THE USER: Target Exams & Dates: ${examsContext}. Syllabus Completion: ${syllabusContext}. Test History: ${studyContext}. Career & College Goals: ${opportunitiesContext}. Use this real-time data to highly personalize your advice.]\n\n`;
 
       const apiMessages = [...updatedMessages];
       apiMessages[apiMessages.length - 1] = {
         ...apiMessages[apiMessages.length - 1],
-        content: contextData + userMessageText 
+        content: contextData + userMessageText
       };
 
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-          messages: apiMessages, 
-          profile: studentProfile 
+        body: JSON.stringify({
+          messages: apiMessages,
+          profile: studentProfile
         }),
       });
 
@@ -388,8 +417,8 @@ const toggleListening = () => {
 
       if (!res.body) throw new Error("No response body stream");
 
-      setLoading(false); 
-      
+      setLoading(false);
+
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let aiFullResponse = "";
@@ -419,6 +448,11 @@ const toggleListening = () => {
         updatedAt: new Date()
       }, { merge: true });
 
+      // 🔥 Automatically speak answer if question was asked via voice
+      if (isVoiceChat && aiFullResponse.trim()) {
+        handleSpeak(aiMsgId, aiFullResponse);
+      }
+
     } catch (err: any) {
       setError(err.message);
       setSessions(prev => prev.map(session => {
@@ -431,20 +465,14 @@ const toggleListening = () => {
     }
   };
 
-  // 🔥 THE MAGIC FIX: Moved below forceSubmit so it has access to it safely.
-  // Using history.replaceState clears the URL without killing the fetch request!
   useEffect(() => {
     if (!authChecking && user && autoInsight === 'true' && !hasTriggeredInsight.current) {
       hasTriggeredInsight.current = true;
-      
-      // Clear the URL parameter cleanly
       if (typeof window !== 'undefined') {
         window.history.replaceState(null, '', '/counsellor');
       }
-      
-      // Auto-trigger the Final Boss strategic prompt!
       const prompt = "Please analyze my progress towards my Final Boss dream college and give me a strategic, actionable study plan based on my actual data.";
-      forceSubmit(null, prompt);
+      forceSubmit(null, prompt, false);
     }
   }, [authChecking, user, autoInsight]);
 
@@ -463,7 +491,7 @@ const toggleListening = () => {
       <div className="flex flex-col h-[calc(100vh-6rem)] items-center justify-center font-black text-xl bg-white border-4 border-black rounded-3xl shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] p-6 text-center space-y-4">
         <p>ACCESS DENIED</p>
         <p className="text-sm font-bold text-gray-600">Please sign in or log back into your account to access the AI Counsellor.</p>
-        <button 
+        <button
           onClick={() => router.push('/')}
           className="bg-[#FF8A65] border-4 border-black px-6 py-3 rounded-xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] text-black font-black cursor-pointer hover:translate-x-1 hover:translate-y-1 transition-all"
         >
@@ -474,17 +502,15 @@ const toggleListening = () => {
   }
 
   return (
-    <motion.div 
-      initial={{ opacity: 0, y: 20 }} 
-      animate={{ opacity: 1, y: 0 }} 
+    <motion.div
+      initial={{ opacity: 0, y: 20 }}
+      animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.4 }}
       className="flex h-[calc(100vh-6rem)] bg-white border-4 border-black rounded-3xl shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] overflow-hidden relative z-10"
     >
-      
-      {/* 🌟 ANIMATED Sessions Sidebar */}
-      <motion.div 
-        initial={{ x: -100, opacity: 0 }} 
-        animate={{ x: 0, opacity: 1 }} 
+      <motion.div
+        initial={{ x: -100, opacity: 0 }}
+        animate={{ x: 0, opacity: 1 }}
         transition={{ type: "spring", stiffness: 100, damping: 20, delay: 0.1 }}
         className="w-72 border-r-4 border-black p-4 flex flex-col bg-[#FAF8F5] hidden sm:flex z-10"
       >
@@ -531,11 +557,8 @@ const toggleListening = () => {
         </div>
       </motion.div>
 
-      {/* Main Conversation Stream */}
       <div className="flex-1 flex flex-col h-full bg-[#FAF8F5] relative overflow-hidden">
-        
-        {/* 🌟 ANIMATED Header */}
-        <motion.div 
+        <motion.div
           initial={{ y: -50, opacity: 0 }}
           animate={{ y: 0, opacity: 1 }}
           transition={{ type: "spring", stiffness: 100, damping: 20, delay: 0.2 }}
@@ -560,19 +583,18 @@ const toggleListening = () => {
           </motion.div>
         )}
 
-        {/* Chat Messages */}
         <div ref={listRef} className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
           {messages.length === 0 && !loading && (
-            <motion.div 
+            <motion.div
               initial={{ scale: 0.8, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               transition={{ type: "spring", stiffness: 150, damping: 20, delay: 0.3 }}
               className="flex justify-start w-full"
             >
               <div className="bg-white border-4 border-black rounded-3xl rounded-tl-none p-6 shadow-[6px_6px_0px_0px_rgba(0,0,0,1)] relative max-w-xl">
-                  <div className="absolute -left-3 -top-3 bg-[#A7F3D0] border-2 border-black text-xs font-black px-2 py-1 rounded-full transform -rotate-6 shadow-[2px_2px_0px_0px_rgba(0,0,0,1)]">AI GUIDE</div>
-                  <p className="font-bold text-lg mt-2">Namaste! Your profile, test history, and exam calendar are synced.</p>
-                  <p className="font-medium text-base mt-2 text-gray-700">Type your query or click the mic to speak with me!</p>
+                <div className="absolute -left-3 -top-3 bg-[#A7F3D0] border-2 border-black text-xs font-black px-2 py-1 rounded-full transform -rotate-6 shadow-[2px_2px_0px_0px_rgba(0,0,0,1)]">AI GUIDE</div>
+                <p className="font-bold text-lg mt-2">Namaste! Your profile, test history, and exam calendar are synced.</p>
+                <p className="font-medium text-base mt-2 text-gray-700">Type your query or click the mic to speak with me!</p>
               </div>
             </motion.div>
           )}
@@ -593,22 +615,23 @@ const toggleListening = () => {
                       : 'bg-white rounded-3xl rounded-tl-none'
                   }`}
                 >
-                   {m.role !== 'user' && (
-                     <div className="flex items-center justify-between mb-2">
-                       <span className="bg-[#A7F3D0] border-2 border-black text-xs font-black px-2 py-0.5 rounded-full shadow-[1px_1px_0px_0px_rgba(0,0,0,1)]">AI GUIDE</span>
-                       {m.content && (
-                         <button
-                           onClick={() => handleSpeak(m.id, m.content)}
-                           className={`p-1.5 rounded-lg border-2 border-black cursor-pointer transition-colors shadow-[1px_1px_0px_0px_rgba(0,0,0,1)] ${
-                             speakingMessageId === m.id ? 'bg-red-300 hover:bg-red-400' : 'bg-[#FAF8F5] hover:bg-gray-200'
-                           }`}
-                           title={speakingMessageId === m.id ? "Stop voice" : "Read aloud"}
-                         >
-                           {speakingMessageId === m.id ? <VolumeX className="w-4 h-4 text-black" /> : <Volume2 className="w-4 h-4 text-black" />}
-                         </button>
-                       )}
-                     </div>
-                   )}
+                  {m.role !== 'user' && (
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="bg-[#A7F3D0] border-2 border-black text-xs font-black px-2 py-0.5 rounded-full shadow-[1px_1px_0px_0px_rgba(0,0,0,1)]">AI GUIDE</span>
+                      {m.content && (
+                        <button
+                          type="button"
+                          onClick={() => handleSpeak(m.id, m.content)}
+                          className={`p-1.5 rounded-lg border-2 border-black cursor-pointer transition-colors shadow-[1px_1px_0px_0px_rgba(0,0,0,1)] ${
+                            speakingMessageId === m.id ? 'bg-red-300 hover:bg-red-400' : 'bg-[#FAF8F5] hover:bg-gray-200'
+                          }`}
+                          title={speakingMessageId === m.id ? "Stop voice" : "Read aloud"}
+                        >
+                          {speakingMessageId === m.id ? <VolumeX className="w-4 h-4 text-black" /> : <Volume2 className="w-4 h-4 text-black" />}
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {m.role === 'user' ? (
                     <p className="font-bold text-base sm:text-lg whitespace-pre-wrap leading-snug">{m.content}</p>
                   ) : (
@@ -619,7 +642,7 @@ const toggleListening = () => {
                         </ReactMarkdown>
                       </div>
                       {m.content.length > 0 && m.content === messages[messages.length - 1].content && loading === false && (
-                          <span className="inline-block w-1.5 h-4 ml-1 bg-black animate-pulse opacity-50"></span>
+                        <span className="inline-block w-1.5 h-4 ml-1 bg-black animate-pulse opacity-50"></span>
                       )}
                     </div>
                   )}
@@ -629,39 +652,36 @@ const toggleListening = () => {
           </AnimatePresence>
 
           {loading && (
-            <motion.div 
+            <motion.div
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               className="flex justify-start w-full"
             >
-                <div className="bg-white border-4 border-black rounded-3xl rounded-tl-none px-5 py-4 shadow-[5px_5px_0px_0px_rgba(0,0,0,1)] font-black flex items-center gap-2">
-                    <span className="w-2 h-2 bg-black rounded-full animate-bounce"></span>
-                    <span className="w-2 h-2 bg-black rounded-full animate-bounce [animation-delay:0.2s]"></span>
-                    <span className="w-2 h-2 bg-black rounded-full animate-bounce [animation-delay:0.4s]"></span>
-                    <span className="ml-2 text-sm text-gray-600 uppercase tracking-widest text-[10px]">Thinking...</span>
-                </div>
+              <div className="bg-white border-4 border-black rounded-3xl rounded-tl-none px-5 py-4 shadow-[5px_5px_0px_0px_rgba(0,0,0,1)] font-black flex items-center gap-2">
+                <span className="w-2 h-2 bg-black rounded-full animate-bounce"></span>
+                <span className="w-2 h-2 bg-black rounded-full animate-bounce [animation-delay:0.2s]"></span>
+                <span className="w-2 h-2 bg-black rounded-full animate-bounce [animation-delay:0.4s]"></span>
+                <span className="ml-2 text-sm text-gray-600 uppercase tracking-widest text-[10px]">Thinking...</span>
+              </div>
             </motion.div>
           )}
         </div>
 
-        {/* 🌟 ANIMATED Input Bar with Voice & Manual Typing Active */}
-        <motion.div 
+        <motion.div
           initial={{ y: 50, opacity: 0 }}
           animate={{ y: 0, opacity: 1 }}
           transition={{ type: "spring", stiffness: 100, damping: 20, delay: 0.4 }}
           className="p-3 sm:p-4 border-t-4 border-black bg-white shrink-0"
         >
-          <form onSubmit={forceSubmit} className="max-w-4xl mx-auto flex gap-2 sm:gap-3 items-center">
-            
-            {/* Microphone Toggle Button */}
+          <form onSubmit={(e) => forceSubmit(e, undefined, false)} className="max-w-4xl mx-auto flex gap-2 sm:gap-3 items-center">
             <motion.button
               whileHover={{ scale: 1.05 }}
               whileTap={{ scale: 0.9 }}
               type="button"
               onClick={toggleListening}
               className={`p-3 sm:p-4 rounded-2xl border-4 border-black shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] transition-colors cursor-pointer flex items-center justify-center shrink-0 ${
-                isListening 
-                  ? 'bg-red-400 animate-pulse' 
+                isListening
+                  ? 'bg-red-400 animate-pulse'
                   : 'bg-[#A7F3D0]'
               }`}
               title={isListening ? "Listening... click to stop" : "Click to speak"}
@@ -669,7 +689,6 @@ const toggleListening = () => {
               {isListening ? <MicOff className="w-5 h-5 sm:w-6 sm:h-6 text-black" /> : <Mic className="w-5 h-5 sm:w-6 sm:h-6 text-black" />}
             </motion.button>
 
-            {/* Manual Text Box */}
             <input
               ref={inputRef}
               type="text"
@@ -681,19 +700,17 @@ const toggleListening = () => {
               }`}
             />
 
-            {/* Manual Send / Enter Button */}
             <motion.button
               whileHover={{ scale: 1.05, translateY: -2 }}
               whileTap={{ scale: 0.95 }}
               type="submit"
-              disabled={loading || (!text.trim() && !loading)} 
+              disabled={loading || (!text.trim() && !loading)}
               className="bg-[#FF8A65] text-black px-4 sm:px-6 py-3 sm:py-4 rounded-2xl border-4 border-black shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] transition-shadow disabled:opacity-50 flex items-center justify-center shrink-0 cursor-pointer"
             >
               <Send className="w-5 h-5 sm:w-6 sm:h-6" />
             </motion.button>
           </form>
         </motion.div>
-
       </div>
     </motion.div>
   );

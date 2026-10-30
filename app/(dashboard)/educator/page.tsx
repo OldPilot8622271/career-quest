@@ -3,17 +3,17 @@
 import { useState, useEffect, useRef } from 'react';
 import { auth, db } from '@/lib/firebase';
 import { doc, onSnapshot, getDoc } from 'firebase/firestore';
-import { Sparkles, Send, Layers, ArrowRight, Camera, X, Image as ImageIcon, Mic, MicOff } from 'lucide-react';
+import { Sparkles, Send, Layers, ArrowRight, Camera, X, Image as ImageIcon, Mic, MicOff, Volume2, VolumeX } from 'lucide-react';
 import Link from 'next/link';
 
-// Formatting tools for math and beautiful text
+// Formatting tools for math and text
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 
-// 🌟 IMPORT FRAMER MOTION
+// Framer Motion
 import { motion, AnimatePresence, Variants } from 'framer-motion';
 
 interface SyllabusTopic {
@@ -27,13 +27,13 @@ interface SyllabusTopic {
 interface ChatMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
-  image?: string; // Optional base64 image data
+  image?: string;
 }
 
 export default function AIEducatorPage() {
   const [dynamicTopics, setDynamicTopics] = useState<SyllabusTopic[]>([]);
   const [selectedTopic, setSelectedTopic] = useState<string>('');
-  
+
   const [isCustomTopic, setIsCustomTopic] = useState<boolean>(false);
   const [customTopicInput, setCustomTopicInput] = useState<string>('');
 
@@ -43,18 +43,20 @@ export default function AIEducatorPage() {
       content: `Hello! I am your dedicated AI Educator.\n\nSelect any topic from your Syllabus Tracker below, type a custom concept, or **upload an image of a question** you are stuck on!`
     }
   ]);
-  
+
   const [inputQuery, setInputQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [loadingTopics, setLoadingTopics] = useState(true);
-  
+
   // Image Upload State
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // 🔥 Voice State & Refs
+  // Voice States & Utterance Protection
   const [isListening, setIsListening] = useState(false);
+  const [speakingIndex, setSpeakingIndex] = useState<number | null>(null);
   const recognitionRef = useRef<any>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -77,7 +79,7 @@ export default function AIEducatorPage() {
     return () => unsub();
   }, [selectedTopic, isCustomTopic]);
 
-  // 🔥 Initialize Speech Recognition Safely
+  // Speech Recognition Setup
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
@@ -96,13 +98,10 @@ export default function AIEducatorPage() {
           };
 
           recognition.onerror = (event: any) => {
-            console.warn('Speech recognition warning:', event.error);
-            if (event.error === 'no-speech') {
-               return; // Ignore silence timeouts!
-            }
+            if (event.error === 'no-speech') return;
             setIsListening(false);
             if (event.error === 'not-allowed') {
-               alert("Microphone access blocked. Please allow mic permissions in your browser.");
+              alert("Microphone access blocked. Please allow mic permissions in your browser.");
             }
           };
 
@@ -112,13 +111,79 @@ export default function AIEducatorPage() {
 
           recognitionRef.current = recognition;
         } catch (e) {
-          console.warn("Speech recognition initialization skipped.");
+          console.warn("Speech recognition skipped.");
         }
       }
     }
   }, []);
 
-  // 🔥 Toggle Listening Function (With Abort Fix)
+  // 🔥 Aggressive Text Cleaner: Strips Markdown, tables, and raw symbols so the AI sounds human
+  const cleanTextForSpeech = (rawText: string) => {
+    if (!rawText) return "";
+
+    return rawText
+      .replace(/```[\s\S]*?```/g, '') // Remove code blocks
+      .replace(/\|[^\n]+\|/g, '')     // Remove Markdown tables (prevents 'vertical bar' reading)
+      .replace(/^[|\-\s:]+$/gm, '')   // Remove table dividers
+      .replace(/\[(.*?)\]\(.*?\)/g, '$1') // Clean links
+      .replace(/\$\$[\s\S]*?\$\$/g, ' mathematical equation ')
+      .replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, '$1 over $2')
+      .replace(/\$([^\$]+)\$/g, '$1')
+      .replace(/\\[a-zA-Z]+/g, ' ')       .replace(/[*_~#>]/g, '')        // Remove bold/italic stars and hashes       .replace(/^[\s]*[-+*]\s+/gm, '') // Remove list hyphens and bullets       .replace(/[-–—\vert{}\\/]/g, ' ')       .replace(/[{}[\]()]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  };
+
+  // 🔥 Neural TTS Handler with Speed Boost Slicer
+  const handleSpeak = async (index: number, content: string) => {
+    if (speakingIndex === index && audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+      setSpeakingIndex(null);
+      return;
+    }
+
+    if (audioRef.current) {
+      audioRef.current.pause();
+    }
+
+    const cleaned = cleanTextForSpeech(content);
+    if (!cleaned) return;
+
+    // SPEED BOOST: Only dictate the first 3 sentences so playback triggers instantly
+    const sentences = cleaned.match(/[^.!?]+[.!?]+/g) || [cleaned];
+    const spokenText = sentences.slice(0, 3).join(' ').trim() || cleaned.slice(0, 300);
+
+    setSpeakingIndex(index);
+
+    try {
+      const res = await fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ 
+          text: spokenText, 
+          voice: 'en-IN-PrabhatNeural' // 🔥 Clear Indian Male Tutor Voice
+        })
+      });
+
+      if (!res.ok) throw new Error('TTS failed');
+
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      
+      audioRef.current = audio;
+      
+      audio.onended = () => setSpeakingIndex(null);
+      audio.onerror = () => setSpeakingIndex(null);
+      
+      await audio.play();
+    } catch (err) {
+      console.error(err);
+      setSpeakingIndex(null);
+    }
+  };
+
   const toggleListening = () => {
     if (!recognitionRef.current) {
       inputRef.current?.focus();
@@ -127,13 +192,20 @@ export default function AIEducatorPage() {
     }
 
     if (isListening) {
-      // User clicked mic to STOP talking
       try {
-        recognitionRef.current.abort(); // Instantly kill engine to prevent ghost typing
+        recognitionRef.current.abort();
       } catch (err) {}
       setIsListening(false);
+
+      const captured = inputQuery.trim();
+      if (captured) {
+        handleSendMessage(undefined, true, captured); // Automatically submit and trigger playback
+      }
     } else {
-      // User clicked mic to START talking
+      if (audioRef.current) {
+        audioRef.current.pause();
+        setSpeakingIndex(null);
+      }
       setInputQuery('');
       try {
         recognitionRef.current.start();
@@ -141,12 +213,10 @@ export default function AIEducatorPage() {
         inputRef.current?.focus();
       } catch (err: any) {
         setIsListening(false);
-        inputRef.current?.focus();
       }
     }
   };
 
-  // Handle Image Selection and Base64 Conversion
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -156,7 +226,7 @@ export default function AIEducatorPage() {
       setAttachedImage(reader.result as string);
     };
     reader.readAsDataURL(file);
-    
+
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -169,16 +239,23 @@ export default function AIEducatorPage() {
     return text.replace(/\\\(/g, '$').replace(/\\\)/g, '$').replace(/\\\[/g, () => '$$').replace(/\\\]/g, () => '$$');
   };
 
-  const handleSendMessage = async (e?: React.FormEvent) => {
+  const handleSendMessage = async (e?: React.FormEvent, isVoiceChat = false, queryOverride?: string) => {
     if (e) e.preventDefault();
 
-    // Turn off mic if they submit while talking
+    if (audioRef.current) {
+      audioRef.current.pause();
+      setSpeakingIndex(null);
+    }
+
     if (isListening && recognitionRef.current) {
-      try { recognitionRef.current.abort(); } catch(err){}
+      try {
+        recognitionRef.current.abort();
+      } catch (err) {}
       setIsListening(false);
     }
 
-    if ((!inputQuery.trim() && !attachedImage) || loading) return;
+    const currentText = queryOverride || inputQuery.trim();
+    if ((!currentText && !attachedImage) || loading) return;
 
     const user = auth.currentUser;
     if (!user) {
@@ -186,23 +263,21 @@ export default function AIEducatorPage() {
       return;
     }
 
-    const userMsg = inputQuery.trim() || (attachedImage ? "Please explain the question in this image." : "");
+    const userMsg = currentText || (attachedImage ? "Please explain the question in this image." : "");
     const imgData = attachedImage;
-    
+
     setInputQuery('');
     setAttachedImage(null);
 
-    // Save CLEAN message for UI 
     const newUserMessage: ChatMessage = { role: 'user', content: userMsg, image: imgData || undefined };
     const updatedChat = [...messages, newUserMessage];
-    
+
     setMessages([...updatedChat, { role: 'assistant', content: '' }]);
     setLoading(true);
 
     const currentActiveFocus = isCustomTopic ? customTopicInput : selectedTopic;
 
     try {
-      // 1. Fetch ALL Real-Time Context for the Educator
       const [profileSnap, syllabusSnap, examsSnap, studySnap] = await Promise.all([
         getDoc(doc(db, "student_profiles", user.uid)),
         getDoc(doc(db, 'student_syllabus_tracker', user.uid)),
@@ -210,32 +285,29 @@ export default function AIEducatorPage() {
         getDoc(doc(db, 'student_study_data', user.uid))
       ]);
 
-      // 2. Format Context
       let syllabusContext = "No syllabus mapped yet.";
       if (syllabusSnap.exists() && syllabusSnap.data().topics) {
-         const topics = syllabusSnap.data().topics;
-         const completed = topics.filter((t:any) => t.completed).length;
-         syllabusContext = `${completed} out of ${topics.length} topics completed.`;
+        const topics = syllabusSnap.data().topics;
+        const completed = topics.filter((t: any) => t.completed).length;
+        syllabusContext = `${completed} out of ${topics.length} topics completed.`;
       }
 
       let examsContext = "No exams selected yet.";
       if (examsSnap.exists() && examsSnap.data().exams) {
-         examsContext = examsSnap.data().exams.map((ex:any) => typeof ex === 'string' ? ex : (ex.name || ex.title)).join(', ');
+        examsContext = examsSnap.data().exams.map((ex: any) => typeof ex === 'string' ? ex : (ex.name || ex.title)).join(', ');
       }
 
       let studyContext = "No tests taken yet.";
       if (studySnap.exists() && studySnap.data().testHistory) {
-         const history = studySnap.data().testHistory;
-         if (history.length > 0) {
-           const lastTest = history[history.length - 1];
-           studyContext = `Total tests taken: ${history.length}. Most recent test was on '${lastTest.topic || lastTest.title || 'a topic'}', scored ${lastTest.score || 0}/${lastTest.total || 0}.`;
-         }
+        const history = studySnap.data().testHistory;
+        if (history.length > 0) {
+          const lastTest = history[history.length - 1];
+          studyContext = `Total tests taken: ${history.length}. Most recent test was on '${lastTest.topic || lastTest.title || 'a topic'}', scored ${lastTest.score || 0}/${lastTest.total || 0}.`;
+        }
       }
 
-      // 3. Assemble the Secret System Context
       const contextData = `[SYSTEM CONTEXT - DO NOT MENTION THIS BLOCK DIRECTLY TO THE USER: Target Exams: ${examsContext}. Syllabus Completion: ${syllabusContext}. Test History: ${studyContext}. Use this to adjust the difficulty and focus of your teaching.]\n\n`;
 
-      // 4. Inject into the API request, keeping it HIDDEN from the frontend UI
       const apiMessages = [...updatedChat];
       apiMessages[apiMessages.length - 1] = {
         ...apiMessages[apiMessages.length - 1],
@@ -247,7 +319,7 @@ export default function AIEducatorPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           topic: currentActiveFocus,
-          messages: apiMessages // Sends the injected context to the backend
+          messages: apiMessages
         })
       });
 
@@ -268,6 +340,11 @@ export default function AIEducatorPage() {
           newMsgs[newMsgs.length - 1].content = aiFullText;
           return newMsgs;
         });
+      }
+
+      // 🔥 Automatically speak answer if question was asked via voice
+      if (isVoiceChat && aiFullText.trim()) {
+        handleSpeak(updatedChat.length, aiFullText);
       }
     } catch (err) {
       console.error('Educator error:', err);
@@ -297,7 +374,6 @@ export default function AIEducatorPage() {
     setInputQuery(`Explain ${customTopicInput} step-by-step with core formulas and a practice question.`);
   };
 
-  // 🌟 ANIMATION VARIANTS
   const containerVariants: Variants = {
     hidden: { opacity: 0 },
     show: { opacity: 1, transition: { staggerChildren: 0.15 } }
@@ -309,14 +385,12 @@ export default function AIEducatorPage() {
   };
 
   return (
-    <motion.div 
+    <motion.div
       className="max-w-5xl mx-auto space-y-6 pb-12"
       variants={containerVariants}
       initial="hidden"
       animate="show"
     >
-      
-      {/* 🌟 ANIMATED Banner */}
       <motion.div variants={itemVariants} className="bg-[#A7F3D0] border-4 border-black p-8 rounded-3xl shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div>
           <span className="text-xs font-black uppercase tracking-wider bg-white border-2 border-black px-3 py-1 rounded-full shadow-[2px_2px_0px_0px_rgba(0,0,0,1)]">
@@ -340,12 +414,11 @@ export default function AIEducatorPage() {
         </motion.div>
       </motion.div>
 
-      {/* 🌟 ANIMATED Topic Selector */}
       <motion.div variants={itemVariants} className="bg-white border-4 border-black p-4 rounded-2xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-2 font-black text-xs uppercase shrink-0">
           <Sparkles className="w-4 h-4 text-amber-500 fill-amber-300" /> Lesson Focus:
         </div>
-        
+
         <div className="flex items-center gap-2 flex-1 w-full sm:w-auto">
           <select
             value={isCustomTopic ? 'custom' : selectedTopic}
@@ -387,9 +460,7 @@ export default function AIEducatorPage() {
         </div>
       </motion.div>
 
-      {/* 🌟 ANIMATED Main Chat Interface */}
       <motion.div variants={itemVariants} className="bg-white border-4 border-black rounded-3xl shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] flex flex-col h-[75vh] overflow-hidden relative">
-        
         <div className="bg-[#BFDBFE] border-b-4 border-black p-4 flex items-center justify-between">
           <div className="flex items-center gap-2 min-w-0">
             <Sparkles className="w-5 h-5 fill-black shrink-0" />
@@ -399,31 +470,42 @@ export default function AIEducatorPage() {
             </span>
           </div>
           <span className="text-xs font-black uppercase bg-white border-2 border-black px-2.5 py-1 rounded-full hidden sm:inline-block shrink-0">
-            AI Vision Enabled
+            Voice & AI Vision Enabled
           </span>
         </div>
 
-        {/* Message History */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 bg-[#FAF8F5]">
           <AnimatePresence initial={false}>
             {messages.map((msg, idx) => (
-              <motion.div 
-                key={idx} 
+              <motion.div
+                key={idx}
                 initial={{ opacity: 0, y: 15, scale: 0.95 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 transition={{ type: "spring", stiffness: 200, damping: 20 }}
                 className={`p-4 rounded-2xl border-2 border-black text-sm ${msg.role === 'user' ? 'bg-[#BFDBFE] ml-auto max-w-[85%]' : 'bg-white mr-auto max-w-[95%]'}`}
               >
-                <span className="block text-[10px] font-black uppercase text-gray-500 mb-1.5">
-                  {msg.role === 'user' ? 'You:' : 'AI Educator:'}
-                </span>
-                
-                {/* Render Attached Image in History */}
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="text-[10px] font-black uppercase text-gray-500">
+                    {msg.role === 'user' ? 'You:' : 'AI Educator:'}
+                  </span>
+                  {msg.role !== 'user' && msg.content && (
+                    <button
+                      type="button"
+                      onClick={() => handleSpeak(idx, msg.content)}
+                      className={`p-1.5 rounded-lg border-2 border-black cursor-pointer shadow-[1px_1px_0px_0px_rgba(0,0,0,1)] transition-colors ${
+                        speakingIndex === idx ? 'bg-red-300 hover:bg-red-400' : 'bg-[#FAF8F5] hover:bg-gray-200'
+                      }`}
+                      title={speakingIndex === idx ? "Stop voice" : "Read aloud"}
+                    >
+                      {speakingIndex === idx ? <VolumeX className="w-3.5 h-3.5 text-black" /> : <Volume2 className="w-3.5 h-3.5 text-black" />}
+                    </button>
+                  )}
+                </div>
+
                 {msg.image && (
                   <img src={msg.image} alt="User upload" className="max-w-[200px] sm:max-w-xs rounded-lg border-2 border-black mb-3 object-cover shadow-[2px_2px_0px_0px_rgba(0,0,0,1)]" />
                 )}
 
-                {/* Render Text with Math/Markdown Formatting */}
                 {msg.role === 'user' ? (
                   <p className="whitespace-pre-wrap leading-snug font-bold text-gray-900">{msg.content}</p>
                 ) : (
@@ -447,13 +529,10 @@ export default function AIEducatorPage() {
           )}
         </div>
 
-        {/* Input Bar with Voice & Image Attachments */}
         <div className="p-4 border-t-4 border-black bg-white flex flex-col gap-3">
-          
-          {/* Image Preview Box */}
           <AnimatePresence>
             {attachedImage && (
-              <motion.div 
+              <motion.div
                 initial={{ opacity: 0, scale: 0.8 }}
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.8 }}
@@ -467,16 +546,16 @@ export default function AIEducatorPage() {
             )}
           </AnimatePresence>
 
-          <form onSubmit={handleSendMessage} className="flex gap-2 items-center">
-            <input 
-              type="file" 
-              accept="image/*" 
+          <form onSubmit={(e) => handleSendMessage(e, false)} className="flex gap-2 items-center">
+            <input
+              type="file"
+              accept="image/*"
               capture="environment"
               ref={fileInputRef}
               onChange={handleImageUpload}
-              className="hidden" 
+              className="hidden"
             />
-            
+
             <motion.button
               whileHover={{ scale: 1.05 }}
               whileTap={{ scale: 0.95 }}
@@ -488,7 +567,6 @@ export default function AIEducatorPage() {
               <Camera className="w-5 h-5" />
             </motion.button>
 
-            {/* 🔥 NEW: Microphone Toggle Button */}
             <motion.button
               whileHover={{ scale: 1.05 }}
               whileTap={{ scale: 0.95 }}
@@ -512,7 +590,7 @@ export default function AIEducatorPage() {
                 isListening ? 'border-red-400 placeholder:text-red-500' : ''
               }`}
             />
-            
+
             <motion.button
               whileHover={{ scale: 1.05 }}
               whileTap={{ scale: 0.95 }}
@@ -524,7 +602,6 @@ export default function AIEducatorPage() {
             </motion.button>
           </form>
         </div>
-
       </motion.div>
     </motion.div>
   );
