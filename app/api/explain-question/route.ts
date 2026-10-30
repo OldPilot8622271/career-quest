@@ -4,6 +4,20 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
 
+function normalizeMathDelimiters(text: string): string {
+  if (!text) return '';
+  return text
+    // Convert \[ ... \] into block $$ ... $$
+    .replace(/\\\[([\s\S]*?)\\\]/g, (_, math) => `\n\n$$\n${math.trim()}\n$$\n\n`)
+    // Convert \( ... \) into inline $...$ without inner padding spaces
+    .replace(/\\\(([\s\S]*?)\\\)/g, (_, math) => `$${math.trim()}$`)
+    // Fallback: convert standalone [ ... ] lines containing LaTeX commands into $$ ... $$
+    .replace(
+      /^\s*\[\s*([^\n\]]*?(?:\\frac|\\int|\\alpha|\\beta|\\sum|\\sqrt|\\begin|\\text|\\tag|\\left|\\right|_\{|\^\{)[^\n\]]*?)\s*\]\s*$/gm,
+      (_, math) => `\n\n$$\n${math.trim()}\n$$\n\n`
+    );
+}
+
 export async function POST(req: Request) {
   try {
     const { questionText, topic, hint } = await req.json();
@@ -12,11 +26,14 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Question text is required' }, { status: 400 });
     }
 
-    const systemPrompt = `You are an expert JEE/SAT/CET tutor. Provide a clear, concise, step-by-step explanation and final answer for the given question.
-Formatting rules:
-- Use $...$ for inline math and $$...$$ for block equations.
-- Do NOT use \\( ... \\) or \\[ ... \\] delimiters.
-- Keep the derivation structured with numbered steps.`;
+    const systemPrompt = `You are an expert JEE/SAT/CET tutor. Provide a clear, step-by-step explanation and final answer for the given question.
+CRITICAL MATH FORMATTING RULES:
+- For inline math, ALWAYS wrap in single dollar signs with no spaces inside: e.g., $v_0$, $x=0$, $F = -\\alpha x^2$.
+- For block equations, ALWAYS wrap in double dollar signs on their own lines:
+$$
+a = \\frac{dv}{dt} = v\\frac{dv}{dx}
+$$
+- NEVER use \\( ... \\) or \\[ ... \\] or bare [ ... ] brackets for equations.`;
 
     const userPrompt = `Topic: ${topic || 'General'}\nQuestion: ${questionText}\nHint: ${hint || 'None'}\n\nProvide the step-by-step solution:`;
 
@@ -41,9 +58,9 @@ Formatting rules:
 
       if (groqRes.ok) {
         const groqData = await groqRes.json();
-        const explanation = groqData.choices?.[0]?.message?.content;
-        if (explanation) {
-          return NextResponse.json({ explanation });
+        const rawExplanation = groqData.choices?.[0]?.message?.content;
+        if (rawExplanation) {
+          return NextResponse.json({ explanation: normalizeMathDelimiters(rawExplanation) });
         }
       } else {
         console.warn('Groq request failed, falling back to Gemini:', await groqRes.text());
@@ -65,9 +82,9 @@ Formatting rules:
     });
 
     const result = await model.generateContent(`${systemPrompt}\n\n${userPrompt}`);
-    const explanation = result.response.text();
+    const rawExplanation = result.response.text();
 
-    return NextResponse.json({ explanation });
+    return NextResponse.json({ explanation: normalizeMathDelimiters(rawExplanation) });
   } catch (error: any) {
     console.error('Explain question error:', error);
     return NextResponse.json(

@@ -34,12 +34,14 @@ export default function PaperAnalyzerPage() {
   const [explainingIdx, setExplainingIdx] = useState<number | null>(null);
 
   const formatMath = (text: string) => {
-    if (!text) return text;
+    if (!text) return '';
     return text
-      .replace(/\\\(/g, '$')
-      .replace(/\\\)/g, '$')
-      .replace(/\\\[/g, () => '$$')
-      .replace(/\\\]/g, () => '$$');
+      .replace(/\\\[([\s\S]*?)\\\]/g, (_, math) => `\n\n$$\n${math.trim()}\n$$\n\n`)
+      .replace(/\\\(([\s\S]*?)\\\)/g, (_, math) => `$${math.trim()}$`)
+      .replace(
+        /^\s*\[\s*([^\n\]]*?(?:\\frac|\\int|\\alpha|\\beta|\\sum|\\sqrt|\\begin|\\text|\\tag|\\left|\\right|_\{|\^\{)[^\n\]]*?)\s*\]\s*$/gm,
+        (_, math) => `\n\n$$\n${math.trim()}\n$$\n\n`
+      );
   };
 
   const compressImage = (file: File): Promise<string> => {
