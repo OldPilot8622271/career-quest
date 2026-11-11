@@ -1,8 +1,21 @@
 'use client';
 
 import { useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { motion, Variants, AnimatePresence } from 'framer-motion';
-import { FileSearch, UploadCloud, Loader2, Sparkles, HelpCircle, FileText, X, AlertCircle, BookOpen } from 'lucide-react';
+import {
+  FileSearch,
+  UploadCloud,
+  Loader2,
+  Sparkles,
+  HelpCircle,
+  FileText,
+  X,
+  AlertCircle,
+  BookOpen,
+  Layers,
+  Compass
+} from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -22,16 +35,23 @@ interface PaperAnalysis {
   questions: AnalyzedQuestion[];
 }
 
-const SUBJECTS = ['All Subjects', 'Physics', 'Chemistry', 'Mathematics'];
-
 export default function PaperAnalyzerPage() {
+  const router = useRouter();
+
   const [previews, setPreviews] = useState<string[]>([]);
   const [base64Images, setBase64Images] = useState<string[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [analysis, setAnalysis] = useState<PaperAnalysis | null>(null);
+  const [detecting, setDetecting] = useState(false);
+  const [loadingSubject, setLoadingSubject] = useState(false);
+
+  const [detectedSubjects, setDetectedSubjects] = useState<string[]>([]);
+  const [selectedSubject, setSelectedSubject] = useState<string>('');
+  const [overallSummary, setOverallSummary] = useState<string>('');
+
+  const [subjectCache, setSubjectCache] = useState<Record<string, PaperAnalysis>>({});
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [selectedSubject, setSelectedSubject] = useState<string>('Physics');
   const [explainingIdx, setExplainingIdx] = useState<number | null>(null);
+
+  const currentAnalysis = selectedSubject ? subjectCache[selectedSubject] : null;
 
   const formatMath = (text: string) => {
     if (!text) return '';
@@ -42,6 +62,14 @@ export default function PaperAnalyzerPage() {
         /^\s*\[\s*([^\n\]]*?(?:\\frac|\\int|\\alpha|\\beta|\\sum|\\sqrt|\\begin|\\text|\\tag|\\left|\\right|_\{|\^\{)[^\n\]]*?)\s*\]\s*$/gm,
         (_, math) => `\n\n$$\n${math.trim()}\n$$\n\n`
       );
+  };
+
+  // Send question straight to the Diagram Generator
+  const sendToDiagramGenerator = (questionText: string) => {
+    if (typeof window !== 'undefined') {
+      sessionStorage.setItem('diagram_prefill_question', questionText);
+    }
+    router.push('/diagram-generator?from=analyzer&auto=diagram');
   };
 
   const compressImage = (file: File): Promise<string> => {
@@ -86,7 +114,7 @@ export default function PaperAnalyzerPage() {
 
     for (const file of files) {
       if (file.type.includes('word') || file.name.endsWith('.docx') || file.name.endsWith('.doc')) {
-        setErrorMsg("To process Word documents, please save them as a PDF first.");
+        setErrorMsg('To process Word documents, please save them as a PDF first.');
         continue;
       }
 
@@ -103,63 +131,115 @@ export default function PaperAnalyzerPage() {
 
     setPreviews(newPreviews);
     setBase64Images(newBase64s);
+    setDetectedSubjects([]);
+    setSelectedSubject('');
+    setSubjectCache({});
   };
 
   const removeImage = (index: number) => {
-    setPreviews(prev => prev.filter((_, i) => i !== index));
-    setBase64Images(prev => prev.filter((_, i) => i !== index));
+    setPreviews((prev) => prev.filter((_, i) => i !== index));
+    setBase64Images((prev) => prev.filter((_, i) => i !== index));
+    setDetectedSubjects([]);
+    setSelectedSubject('');
+    setSubjectCache({});
   };
 
   const clearAll = () => {
     setPreviews([]);
     setBase64Images([]);
-    setAnalysis(null);
+    setDetectedSubjects([]);
+    setSelectedSubject('');
+    setOverallSummary('');
+    setSubjectCache({});
     setErrorMsg(null);
   };
 
-  const analyzePaper = async () => {
-    if (base64Images.length === 0 || loading) return;
+  const extractSubjectQuestions = async (subjectName: string) => {
+    setSelectedSubject(subjectName);
+    if (subjectCache[subjectName]) return;
 
-    setLoading(true);
-    setAnalysis(null);
+    setLoadingSubject(true);
     setErrorMsg(null);
 
     try {
       const res = await fetch('/api/analyze-paper', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ images: base64Images, subject: selectedSubject }),
+        body: JSON.stringify({
+          images: base64Images,
+          subject: subjectName,
+          mode: 'extract',
+        }),
       });
 
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to analyze paper");
+      if (!res.ok) throw new Error(data.error || `Failed to extract ${subjectName}`);
 
       if (data.analysis) {
-        setAnalysis(data.analysis);
-      } else {
-        throw new Error("No analysis returned");
+        setSubjectCache((prev) => ({
+          ...prev,
+          [subjectName]: data.analysis,
+        }));
       }
     } catch (err: any) {
-      console.error("Failed to analyze paper:", err);
-      setErrorMsg(err.message || "Failed to analyze the files. Please try again.");
+      console.error('Subject extraction error:', err);
+      setErrorMsg(err.message || 'Failed to extract questions for this subject.');
     } finally {
-      setLoading(false);
+      setLoadingSubject(false);
+    }
+  };
+
+  const scanPaperSubjects = async () => {
+    if (base64Images.length === 0 || detecting || loadingSubject) return;
+
+    setDetecting(true);
+    setErrorMsg(null);
+    setDetectedSubjects([]);
+    setSubjectCache({});
+
+    try {
+      const res = await fetch('/api/analyze-paper', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          images: base64Images,
+          mode: 'detect',
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to scan paper');
+
+      const subjects: string[] =
+        data.analysis?.detectedSubjects?.length > 0
+          ? data.analysis.detectedSubjects
+          : ['General'];
+
+      setDetectedSubjects(subjects);
+      setOverallSummary(data.analysis?.paperSummary || '');
+      setDetecting(false);
+
+      await extractSubjectQuestions(subjects[0]);
+    } catch (err: any) {
+      console.error('Failed to scan paper:', err);
+      setErrorMsg(err.message || 'Failed to scan the files. Please try again.');
+      setDetecting(false);
     }
   };
 
   const fetchExplanation = async (index: number) => {
-    if (!analysis || explainingIdx !== null) return;
+    if (!currentAnalysis || explainingIdx !== null || !selectedSubject) return;
 
     setExplainingIdx(index);
     try {
-      const targetQuestion = analysis.questions[index];
+      const targetQuestion = currentAnalysis.questions[index];
       const res = await fetch('/api/explain-question', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           questionText: targetQuestion.questionText,
           topic: targetQuestion.topic,
-          hint: targetQuestion.hint
+          hint: targetQuestion.hint,
         }),
       });
 
@@ -167,13 +247,19 @@ export default function PaperAnalyzerPage() {
       if (!res.ok) throw new Error(data.error || `Server error (${res.status})`);
 
       if (data.explanation) {
-        const updatedQuestions = [...analysis.questions];
+        const updatedQuestions = [...currentAnalysis.questions];
         updatedQuestions[index].explanation = data.explanation;
-        setAnalysis({ ...analysis, questions: updatedQuestions });
+        setSubjectCache((prev) => ({
+          ...prev,
+          [selectedSubject]: {
+            ...currentAnalysis,
+            questions: updatedQuestions,
+          },
+        }));
       }
     } catch (err: any) {
-      console.error("Explanation error:", err);
-      alert(err.message || "Failed to generate explanation. Please try again.");
+      console.error('Explanation error:', err);
+      alert(err.message || 'Failed to generate explanation. Please try again.');
     } finally {
       setExplainingIdx(null);
     }
@@ -181,24 +267,36 @@ export default function PaperAnalyzerPage() {
 
   const containerVariants: Variants = {
     hidden: { opacity: 0 },
-    show: { opacity: 1, transition: { staggerChildren: 0.15 } }
+    show: { opacity: 1, transition: { staggerChildren: 0.15 } },
   };
 
   const itemVariants: Variants = {
     hidden: { opacity: 0, y: 20 },
-    show: { opacity: 1, y: 0, transition: { type: 'spring', stiffness: 120, damping: 15 } }
+    show: { opacity: 1, y: 0, transition: { type: 'spring', stiffness: 120, damping: 15 } },
   };
 
   return (
-    <motion.div className="max-w-6xl mx-auto space-y-8 pb-12 font-sans text-black" variants={containerVariants} initial="hidden" animate="show">
+    <motion.div
+      className="max-w-6xl mx-auto space-y-8 pb-12 font-sans text-black"
+      variants={containerVariants}
+      initial="hidden"
+      animate="show"
+    >
       {/* HEADER BANNER */}
-      <motion.div variants={itemVariants} className="bg-[#FCA5A5] border-4 border-black p-8 rounded-3xl shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] flex flex-col md:flex-row md:items-center justify-between gap-6">
+      <motion.div
+        variants={itemVariants}
+        className="bg-[#FCA5A5] border-4 border-black p-8 rounded-3xl shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] flex flex-col md:flex-row md:items-center justify-between gap-6"
+      >
         <div>
-          <span className="text-sm font-black uppercase tracking-wider bg-white border-2 border-black px-3 py-1 rounded-full shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] text-black">Vision AI</span>
+          <span className="text-sm font-black uppercase tracking-wider bg-white border-2 border-black px-3 py-1 rounded-full shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] text-black">
+            Vision AI • Multi-Stream
+          </span>
           <h1 className="text-3xl sm:text-4xl font-black mt-4 text-black flex items-center gap-2">
             Paper Analyzer <FileSearch className="w-8 h-8 text-black" />
           </h1>
-          <p className="font-bold text-lg mt-2 text-gray-900">Upload PDFs or snapshots of your past paper. Select a subject tab to extract its full question list.</p>
+          <p className="font-bold text-lg mt-2 text-gray-900">
+            Upload any exam paper (Science, Commerce, Humanities, SAT, NEET, or Coding). AI automatically detects every subject inside and extracts questions section by section.
+          </p>
         </div>
       </motion.div>
 
@@ -209,7 +307,10 @@ export default function PaperAnalyzerPage() {
             <div className="flex items-center justify-between">
               <h3 className="font-black text-lg uppercase">Files ({previews.length})</h3>
               {previews.length > 0 && (
-                <button onClick={clearAll} className="text-xs font-black uppercase bg-red-200 border-2 border-black px-2 py-1 rounded hover:bg-red-300 transition-colors cursor-pointer">
+                <button
+                  onClick={clearAll}
+                  className="text-xs font-black uppercase bg-red-200 border-2 border-black px-2 py-1 rounded hover:bg-red-300 transition-colors cursor-pointer"
+                >
                   Clear All
                 </button>
               )}
@@ -219,9 +320,18 @@ export default function PaperAnalyzerPage() {
               <div className="grid grid-cols-2 gap-3 max-h-64 overflow-y-auto pr-1">
                 <AnimatePresence>
                   {previews.map((src, idx) => (
-                    <motion.div key={idx} initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.8 }} className="relative border-4 border-black rounded-xl overflow-hidden aspect-[3/4] flex items-center justify-center bg-gray-50">
+                    <motion.div
+                      key={idx}
+                      initial={{ opacity: 0, scale: 0.8 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      exit={{ opacity: 0, scale: 0.8 }}
+                      className="relative border-4 border-black rounded-xl overflow-hidden aspect-[3/4] flex items-center justify-center bg-gray-50"
+                    >
                       <img src={src} alt={`File ${idx + 1}`} className="w-full h-full object-cover" />
-                      <button onClick={() => removeImage(idx)} className="absolute top-1 right-1 bg-white border-2 border-black rounded-full p-1 hover:bg-red-200 cursor-pointer">
+                      <button
+                        onClick={() => removeImage(idx)}
+                        className="absolute top-1 right-1 bg-white border-2 border-black rounded-full p-1 hover:bg-red-200 cursor-pointer"
+                      >
                         <X className="w-3 h-3" />
                       </button>
                     </motion.div>
@@ -233,7 +343,13 @@ export default function PaperAnalyzerPage() {
             <label className="w-full h-24 border-4 border-black border-dashed rounded-2xl flex flex-col items-center justify-center cursor-pointer bg-[#FAF8F5] hover:bg-[#BFDBFE] transition-colors group mt-2">
               <UploadCloud className="w-6 h-6 text-gray-400 group-hover:text-black mb-1" />
               <span className="font-black text-sm uppercase">Add Images or PDF</span>
-              <input type="file" accept="image/*,application/pdf" multiple className="hidden" onChange={handleFileUpload} />
+              <input
+                type="file"
+                accept="image/*,application/pdf"
+                multiple
+                className="hidden"
+                onChange={handleFileUpload}
+              />
             </label>
 
             {errorMsg && (
@@ -243,84 +359,129 @@ export default function PaperAnalyzerPage() {
               </div>
             )}
 
-            <div className="space-y-2 mt-4">
-              <span className="block text-xs font-black uppercase text-gray-500">Target Subject</span>
-              <div className="flex flex-wrap gap-2">
-                {SUBJECTS.map((sub) => (
-                  <button
-                    key={sub}
-                    onClick={() => setSelectedSubject(sub)}
-                    className={`px-3 py-2 border-2 border-black rounded-lg text-xs font-black uppercase transition-colors cursor-pointer shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] ${
-                      selectedSubject === sub
-                        ? 'bg-[#FCA5A5] text-black translate-y-[2px] shadow-none'
-                        : 'bg-white hover:bg-[#FAF8F5] text-gray-700'
-                    }`}
-                  >
-                    {sub}
-                  </button>
-                ))}
+            {/* DYNAMIC DETECTED SUBJECT TABS */}
+            {detectedSubjects.length > 0 && (
+              <div className="space-y-2 pt-2 border-t-2 border-gray-200">
+                <span className="flex items-center gap-1.5 text-xs font-black uppercase text-gray-600">
+                  <Layers className="w-4 h-4" /> Detected Subjects ({detectedSubjects.length})
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  {detectedSubjects.map((sub) => (
+                    <button
+                      key={sub}
+                      onClick={() => extractSubjectQuestions(sub)}
+                      disabled={loadingSubject}
+                      className={`px-3 py-2 border-2 border-black rounded-lg text-xs font-black uppercase transition-colors cursor-pointer shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] ${
+                        selectedSubject === sub
+                          ? 'bg-[#FCA5A5] text-black translate-y-[2px] shadow-none'
+                          : 'bg-white hover:bg-[#FAF8F5] text-gray-700'
+                      }`}
+                    >
+                      {sub}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
 
             <motion.button
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
-              onClick={analyzePaper}
-              disabled={base64Images.length === 0 || loading}
+              onClick={scanPaperSubjects}
+              disabled={base64Images.length === 0 || detecting || loadingSubject}
               className="w-full bg-[#A7F3D0] border-4 border-black py-4 rounded-2xl font-black text-lg flex items-center justify-center gap-2 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] disabled:opacity-50 cursor-pointer transition-all hover:shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] text-black mt-2"
             >
-              {loading ? <Loader2 className="w-6 h-6 animate-spin" /> : <Sparkles className="w-6 h-6" />}
-              {loading ? 'SCANNING...' : 'ANALYZE'}
+              {detecting || loadingSubject ? (
+                <Loader2 className="w-6 h-6 animate-spin" />
+              ) : (
+                <Sparkles className="w-6 h-6" />
+              )}
+              {detecting
+                ? 'DETECTING SUBJECTS...'
+                : loadingSubject
+                ? `EXTRACTING ${selectedSubject.toUpperCase()}...`
+                : detectedSubjects.length > 0
+                ? 'RESCAN PAPER'
+                : 'SCAN & ANALYZE PAPER'}
             </motion.button>
           </div>
         </motion.div>
 
         {/* RESULTS SECTION (RIGHT) */}
         <motion.div variants={itemVariants} className="lg:col-span-2 space-y-6">
-          {!analysis && !loading && (
+          {!currentAnalysis && !detecting && !loadingSubject && (
             <div className="bg-white border-4 border-black p-12 rounded-3xl text-center space-y-4 shadow-[6px_6px_0px_0px_rgba(0,0,0,1)] h-full flex flex-col items-center justify-center opacity-70">
               <FileText className="w-16 h-16 text-gray-300" />
               <h2 className="text-2xl font-black">Awaiting Document</h2>
-              <p className="font-bold text-gray-500 max-w-sm">Upload a PDF or images of your exam paper on the left to see the AI breakdown here.</p>
+              <p className="font-bold text-gray-500 max-w-sm">
+                Upload any exam paper on the left. AI will first identify all subjects in the paper and let you switch between them seamlessly.
+              </p>
             </div>
           )}
 
-          {loading && (
+          {(detecting || loadingSubject) && (
             <div className="bg-[#FAF8F5] border-4 border-black p-12 rounded-3xl text-center space-y-4 shadow-[6px_6px_0px_0px_rgba(0,0,0,1)] h-full flex flex-col items-center justify-center">
               <Loader2 className="w-16 h-16 text-black animate-spin" />
-              <h2 className="text-2xl font-black animate-pulse">Extracting {selectedSubject}...</h2>
+              <h2 className="text-2xl font-black animate-pulse">
+                {detecting
+                  ? 'Scanning Paper for Subjects...'
+                  : `Extracting ${selectedSubject} Questions...`}
+              </h2>
             </div>
           )}
 
-          {analysis && !loading && (
+          {currentAnalysis && !detecting && !loadingSubject && (
             <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="space-y-6">
               <div className="bg-black text-white border-4 border-black p-4 rounded-2xl shadow-[4px_4px_0px_0px_rgba(0,0,0,0.5)]">
-                <span className="text-[10px] font-black uppercase text-gray-400">Document Summary</span>
-                <p className="font-bold text-sm mt-1">{analysis.paperSummary}</p>
-                <div className="mt-3 flex items-center gap-2">
+                <span className="text-[10px] font-black uppercase text-gray-400">
+                  {selectedSubject} Section Summary
+                </span>
+                <p className="font-bold text-sm mt-1">
+                  {currentAnalysis.paperSummary || overallSummary}
+                </p>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
                   <span className="bg-white text-black text-[10px] font-black uppercase px-2 py-1 rounded">
-                    Total Extracted: {analysis.questions.length} Qs
+                    Subject: {selectedSubject}
+                  </span>
+                  <span className="bg-[#A7F3D0] text-black text-[10px] font-black uppercase px-2 py-1 rounded">
+                    Extracted: {currentAnalysis.questions.length} Qs
                   </span>
                 </div>
               </div>
 
               <div className="space-y-4">
-                {analysis.questions.map((q, idx) => (
-                  <div key={idx} className="bg-white border-4 border-black p-5 rounded-2xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)]">
+                {currentAnalysis.questions.map((q, idx) => (
+                  <div
+                    key={idx}
+                    className="bg-white border-4 border-black p-5 rounded-2xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)]"
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-black pb-3 mb-3">
                       <div className="flex items-center gap-2">
-                        <span className="bg-[#BFDBFE] border-2 border-black text-xs font-black px-2 py-0.5 rounded shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] text-black">Q{idx + 1}</span>
-                        <span className="font-black text-sm uppercase bg-[#FAF8F5] border-2 border-black px-2 py-0.5 rounded text-black">{q.topic}</span>
+                        <span className="bg-[#BFDBFE] border-2 border-black text-xs font-black px-2 py-0.5 rounded shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] text-black">
+                          Q{idx + 1}
+                        </span>
+                        <span className="font-black text-sm uppercase bg-[#FAF8F5] border-2 border-black px-2 py-0.5 rounded text-black">
+                          {q.topic}
+                        </span>
                       </div>
-                      <span className={`text-[10px] font-black uppercase px-2 py-1 border-2 border-black rounded shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] text-black ${
-                        q.difficulty === 'Hard' ? 'bg-[#FCA5A5]' : q.difficulty === 'Medium' ? 'bg-[#FDE047]' : 'bg-[#A7F3D0]'
-                      }`}>
+                      <span
+                        className={`text-[10px] font-black uppercase px-2 py-1 border-2 border-black rounded shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] text-black ${
+                          q.difficulty === 'Hard'
+                            ? 'bg-[#FCA5A5]'
+                            : q.difficulty === 'Medium'
+                            ? 'bg-[#FDE047]'
+                            : 'bg-[#A7F3D0]'
+                        }`}
+                      >
                         {q.difficulty}
                       </span>
                     </div>
 
                     <div className="font-bold text-base leading-relaxed text-black mb-4">
-                      <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath] as any} rehypePlugins={[rehypeKatex] as any}>
+                      <ReactMarkdown
+                        remarkPlugins={[remarkGfm, remarkMath] as any}
+                        rehypePlugins={[rehypeKatex] as any}
+                      >
                         {formatMath(q.questionText)}
                       </ReactMarkdown>
                     </div>
@@ -328,26 +489,57 @@ export default function PaperAnalyzerPage() {
                     <div className="bg-[#FAF8F5] border-2 border-black p-3 rounded-xl flex items-start gap-3 mb-4">
                       <HelpCircle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
                       <div>
-                        <span className="block text-[10px] font-black uppercase text-gray-500 mb-0.5">AI Hint</span>
+                        <span className="block text-[10px] font-black uppercase text-gray-500 mb-0.5">
+                          AI Hint
+                        </span>
                         <div className="text-sm font-bold text-gray-800">
-                          <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath] as any} rehypePlugins={[rehypeKatex] as any}>
+                          <ReactMarkdown
+                            remarkPlugins={[remarkGfm, remarkMath] as any}
+                            rehypePlugins={[rehypeKatex] as any}
+                          >
                             {formatMath(q.hint)}
                           </ReactMarkdown>
                         </div>
                       </div>
                     </div>
 
-                    {!q.explanation ? (
+                    {/* Action Buttons Row */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-2">
+                      {!q.explanation && (
+                        <button
+                          onClick={() => fetchExplanation(idx)}
+                          disabled={explainingIdx !== null}
+                          className="w-full flex items-center justify-center gap-2 py-2.5 px-3 border-2 border-black rounded-xl font-black text-xs uppercase bg-white hover:bg-gray-100 transition-colors shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] disabled:opacity-50 cursor-pointer"
+                        >
+                          {explainingIdx === idx ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <BookOpen className="w-4 h-4" />
+                          )}
+                          {explainingIdx === idx
+                            ? 'Fetching Explanation...'
+                            : 'Step-by-Step Solution'}
+                        </button>
+                      )}
+
                       <button
-                        onClick={() => fetchExplanation(idx)}
-                        disabled={explainingIdx !== null}
-                        className="w-full flex items-center justify-center gap-2 py-2 border-2 border-black rounded-xl font-black text-xs uppercase bg-white hover:bg-gray-100 transition-colors shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] disabled:opacity-50 cursor-pointer"
+                        type="button"
+                        onClick={() => sendToDiagramGenerator(q.questionText)}
+                        className={`w-full flex items-center justify-center gap-2 py-2.5 px-3 border-2 border-black rounded-xl font-black text-xs uppercase bg-[#E9D5FF] hover:bg-[#D8B4FE] transition-colors shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] cursor-pointer text-black ${
+                          q.explanation ? 'sm:col-span-2' : ''
+                        }`}
                       >
-                        {explainingIdx === idx ? <Loader2 className="w-4 h-4 animate-spin" /> : <BookOpen className="w-4 h-4" />}
-                        {explainingIdx === idx ? 'Fetching Explanation...' : 'Request Step-by-Step Explanation'}
+                        <Compass className="w-4 h-4" />
+                        Visualize in Diagram Lab
                       </button>
-                    ) : (
-                      <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} className="bg-[#DBEAFE] border-2 border-black p-4 rounded-xl">
+                    </div>
+
+                    {q.explanation && (
+                      <motion.div
+                        initial={{ opacity: 0, height: 0 }}
+                        animate={{ opacity: 1, height: 'auto' }}
+                        className="bg-[#DBEAFE] border-2 border-black p-4 rounded-xl mt-3"
+                      >
                         <span className="block text-[10px] font-black uppercase text-blue-800 mb-2 flex items-center gap-1">
                           <BookOpen className="w-3 h-3" /> Expert Explanation
                         </span>
