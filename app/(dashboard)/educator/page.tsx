@@ -2,18 +2,26 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { auth, db } from '@/lib/firebase';
+import { onAuthStateChanged } from 'firebase/auth';
 import { doc, onSnapshot, getDoc } from 'firebase/firestore';
-import { Sparkles, Send, Layers, ArrowRight, Camera, X, Image as ImageIcon, Mic, MicOff, Volume2, VolumeX } from 'lucide-react';
+import {
+  Sparkles,
+  Send,
+  Layers,
+  ArrowRight,
+  Camera,
+  X,
+  Mic,
+  MicOff,
+  Volume2,
+  VolumeX
+} from 'lucide-react';
 import Link from 'next/link';
-
-// Formatting tools for math and text
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
-
-// Framer Motion
 import { motion, AnimatePresence, Variants } from 'framer-motion';
 
 interface SyllabusTopic {
@@ -40,17 +48,19 @@ export default function AIEducatorPage() {
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       role: 'assistant',
-      content: `Hello! I am your dedicated AI Educator.\n\nSelect any topic from your Syllabus Tracker below, type a custom concept, or **upload an image of a question** you are stuck on!`
-    }
+      content: `Hello! I am your dedicated AI Educator.\n\nSelect any topic from your Syllabus Tracker below, type a custom concept, or **upload an image of a question** you are stuck on!`,
+    },
   ]);
 
   const [inputQuery, setInputQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [loadingTopics, setLoadingTopics] = useState(true);
+  const [authReady, setAuthReady] = useState(false);
 
   // Image Upload State
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const hasAutoStartedRef = useRef(false);
 
   // Voice States & Utterance Protection
   const [isListening, setIsListening] = useState(false);
@@ -60,29 +70,43 @@ export default function AIEducatorPage() {
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const user = auth.currentUser;
-    if (!user) return;
+    let unsubSyllabus: (() => void) | undefined;
 
-    const unsub = onSnapshot(doc(db, 'student_syllabus_tracker', user.uid), (docSnap) => {
-      if (docSnap.exists()) {
-        const data = docSnap.data();
-        if (data.topics && data.topics.length > 0) {
-          setDynamicTopics(data.topics);
-          if (!selectedTopic && !isCustomTopic) {
-            setSelectedTopic(data.topics[0].topic);
-          }
-        }
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      setAuthReady(true);
+      if (!user) {
+        setLoadingTopics(false);
+        return;
       }
-      setLoadingTopics(false);
+
+      unsubSyllabus = onSnapshot(
+        doc(db, 'student_syllabus_tracker', user.uid),
+        (docSnap) => {
+          if (docSnap.exists()) {
+            const data = docSnap.data();
+            if (data.topics && data.topics.length > 0) {
+              setDynamicTopics(data.topics);
+              if (!selectedTopic && !isCustomTopic) {
+                setSelectedTopic(data.topics[0].topic);
+              }
+            }
+          }
+          setLoadingTopics(false);
+        }
+      );
     });
 
-    return () => unsub();
+    return () => {
+      unsubAuth();
+      if (unsubSyllabus) unsubSyllabus();
+    };
   }, [selectedTopic, isCustomTopic]);
 
   // Speech Recognition Setup
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+      const SpeechRecognition =
+        (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
       if (SpeechRecognition) {
         try {
           const recognition = new SpeechRecognition();
@@ -101,7 +125,7 @@ export default function AIEducatorPage() {
             if (event.error === 'no-speech') return;
             setIsListening(false);
             if (event.error === 'not-allowed') {
-              alert("Microphone access blocked. Please allow mic permissions in your browser.");
+              alert('Microphone access blocked. Please allow mic permissions in your browser.');
             }
           };
 
@@ -111,30 +135,32 @@ export default function AIEducatorPage() {
 
           recognitionRef.current = recognition;
         } catch (e) {
-          console.warn("Speech recognition skipped.");
+          console.warn('Speech recognition skipped.');
         }
       }
     }
   }, []);
 
-  // 🔥 Aggressive Text Cleaner: Strips Markdown, tables, and raw symbols so the AI sounds human
   const cleanTextForSpeech = (rawText: string) => {
-    if (!rawText) return "";
+    if (!rawText) return '';
 
     return rawText
-      .replace(/```[\s\S]*?```/g, '') // Remove code blocks
-      .replace(/\|[^\n]+\|/g, '')     // Remove Markdown tables (prevents 'vertical bar' reading)
-      .replace(/^[|\-\s:]+$/gm, '')   // Remove table dividers
-      .replace(/\[(.*?)\]\(.*?\)/g, '$1') // Clean links
+      .replace(/```[\s\S]*?```/g, '')
+      .replace(/\|[^\n]+\|/g, '')
+      .replace(/^[|\-\s:]+$/gm, '')
+      .replace(/\[(.*?)\]\(.*?\)/g, '$1')
       .replace(/\$\$[\s\S]*?\$\$/g, ' mathematical equation ')
       .replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, '$1 over $2')
       .replace(/\$([^\$]+)\$/g, '$1')
-      .replace(/\\[a-zA-Z]+/g, ' ')       .replace(/[*_~#>]/g, '')        // Remove bold/italic stars and hashes       .replace(/^[\s]*[-+*]\s+/gm, '') // Remove list hyphens and bullets       .replace(/[-–—\vert{}\\/]/g, ' ')       .replace(/[{}[\]()]/g, '')
+      .replace(/\\[a-zA-Z]+/g, ' ')
+      .replace(/[*_~#>]/g, '')
+      .replace(/^[\s]*[-+*]\s+/gm, '')
+      .replace(/[-–—|\\/]/g, ' ')
+      .replace(/[{}[\]()]/g, '')
       .replace(/\s+/g, ' ')
       .trim();
   };
 
-  // 🔥 Neural TTS Handler with Speed Boost Slicer
   const handleSpeak = async (index: number, content: string) => {
     if (speakingIndex === index && audioRef.current) {
       audioRef.current.pause();
@@ -150,7 +176,6 @@ export default function AIEducatorPage() {
     const cleaned = cleanTextForSpeech(content);
     if (!cleaned) return;
 
-    // SPEED BOOST: Only dictate the first 3 sentences so playback triggers instantly
     const sentences = cleaned.match(/[^.!?]+[.!?]+/g) || [cleaned];
     const spokenText = sentences.slice(0, 3).join(' ').trim() || cleaned.slice(0, 300);
 
@@ -160,10 +185,10 @@ export default function AIEducatorPage() {
       const res = await fetch('/api/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-          text: spokenText, 
-          voice: 'en-IN-PrabhatNeural' // 🔥 Clear Indian Male Tutor Voice
-        })
+        body: JSON.stringify({
+          text: spokenText,
+          voice: 'en-IN-PrabhatNeural',
+        }),
       });
 
       if (!res.ok) throw new Error('TTS failed');
@@ -171,12 +196,12 @@ export default function AIEducatorPage() {
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
-      
+
       audioRef.current = audio;
-      
+
       audio.onended = () => setSpeakingIndex(null);
       audio.onerror = () => setSpeakingIndex(null);
-      
+
       await audio.play();
     } catch (err) {
       console.error(err);
@@ -187,7 +212,7 @@ export default function AIEducatorPage() {
   const toggleListening = () => {
     if (!recognitionRef.current) {
       inputRef.current?.focus();
-      alert("Voice dictation is unavailable in this browser. Please use Chrome or Edge.");
+      alert('Voice dictation is unavailable in this browser. Please use Chrome or Edge.');
       return;
     }
 
@@ -199,7 +224,7 @@ export default function AIEducatorPage() {
 
       const captured = inputQuery.trim();
       if (captured) {
-        handleSendMessage(undefined, true, captured); // Automatically submit and trigger playback
+        handleSendMessage(undefined, true, captured);
       }
     } else {
       if (audioRef.current) {
@@ -236,10 +261,19 @@ export default function AIEducatorPage() {
 
   const formatMath = (text: string) => {
     if (!text) return text;
-    return text.replace(/\\\(/g, '$').replace(/\\\)/g, '$').replace(/\\\[/g, () => '$$').replace(/\\\]/g, () => '$$');
+    return text
+      .replace(/\\\(/g, '$')
+      .replace(/\\\)/g, '$')
+      .replace(/\\\[/g, () => '$$')
+      .replace(/\\\]/g, () => '$$');
   };
 
-  const handleSendMessage = async (e?: React.FormEvent, isVoiceChat = false, queryOverride?: string) => {
+  const handleSendMessage = async (
+    e?: React.FormEvent,
+    isVoiceChat = false,
+    queryOverride?: string,
+    topicOverride?: string
+  ) => {
     if (e) e.preventDefault();
 
     if (audioRef.current) {
@@ -259,50 +293,60 @@ export default function AIEducatorPage() {
 
     const user = auth.currentUser;
     if (!user) {
-      alert("You must be logged in to chat.");
+      alert('You must be logged in to chat.');
       return;
     }
 
-    const userMsg = currentText || (attachedImage ? "Please explain the question in this image." : "");
+    const userMsg =
+      currentText || (attachedImage ? 'Please explain the question in this image.' : '');
     const imgData = attachedImage;
 
     setInputQuery('');
     setAttachedImage(null);
 
-    const newUserMessage: ChatMessage = { role: 'user', content: userMsg, image: imgData || undefined };
+    const newUserMessage: ChatMessage = {
+      role: 'user',
+      content: userMsg,
+      image: imgData || undefined,
+    };
     const updatedChat = [...messages, newUserMessage];
 
     setMessages([...updatedChat, { role: 'assistant', content: '' }]);
     setLoading(true);
 
-    const currentActiveFocus = isCustomTopic ? customTopicInput : selectedTopic;
+    const currentActiveFocus =
+      topicOverride || (isCustomTopic ? customTopicInput : selectedTopic) || 'Core Concepts';
 
     try {
-      const [profileSnap, syllabusSnap, examsSnap, studySnap] = await Promise.all([
-        getDoc(doc(db, "student_profiles", user.uid)),
+      const [syllabusSnap, examsSnap, studySnap] = await Promise.all([
         getDoc(doc(db, 'student_syllabus_tracker', user.uid)),
         getDoc(doc(db, 'student_exams_data', user.uid)),
-        getDoc(doc(db, 'student_study_data', user.uid))
+        getDoc(doc(db, 'student_study_data', user.uid)),
       ]);
 
-      let syllabusContext = "No syllabus mapped yet.";
+      let syllabusContext = 'No syllabus mapped yet.';
       if (syllabusSnap.exists() && syllabusSnap.data().topics) {
         const topics = syllabusSnap.data().topics;
         const completed = topics.filter((t: any) => t.completed).length;
         syllabusContext = `${completed} out of ${topics.length} topics completed.`;
       }
 
-      let examsContext = "No exams selected yet.";
+      let examsContext = 'No exams selected yet.';
       if (examsSnap.exists() && examsSnap.data().exams) {
-        examsContext = examsSnap.data().exams.map((ex: any) => typeof ex === 'string' ? ex : (ex.name || ex.title)).join(', ');
+        examsContext = examsSnap
+          .data()
+          .exams.map((ex: any) => (typeof ex === 'string' ? ex : ex.name || ex.title))
+          .join(', ');
       }
 
-      let studyContext = "No tests taken yet.";
+      let studyContext = 'No tests taken yet.';
       if (studySnap.exists() && studySnap.data().testHistory) {
         const history = studySnap.data().testHistory;
         if (history.length > 0) {
           const lastTest = history[history.length - 1];
-          studyContext = `Total tests taken: ${history.length}. Most recent test was on '${lastTest.topic || lastTest.title || 'a topic'}', scored ${lastTest.score || 0}/${lastTest.total || 0}.`;
+          studyContext = `Total tests taken: ${history.length}. Most recent test was on '${
+            lastTest.topic || lastTest.title || 'a topic'
+          }', scored ${lastTest.score || 0}/${lastTest.total || 0}.`;
         }
       }
 
@@ -311,7 +355,7 @@ export default function AIEducatorPage() {
       const apiMessages = [...updatedChat];
       apiMessages[apiMessages.length - 1] = {
         ...apiMessages[apiMessages.length - 1],
-        content: contextData + userMsg
+        content: contextData + userMsg,
       };
 
       const res = await fetch('/api/question-followup', {
@@ -319,15 +363,15 @@ export default function AIEducatorPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           topic: currentActiveFocus,
-          messages: apiMessages
-        })
+          messages: apiMessages,
+        }),
       });
 
-      if (!res.body) throw new Error("No response stream");
+      if (!res.body) throw new Error('No response stream');
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
-      let aiFullText = "";
+      let aiFullText = '';
 
       while (true) {
         const { value, done } = await reader.read();
@@ -335,28 +379,55 @@ export default function AIEducatorPage() {
 
         aiFullText += decoder.decode(value, { stream: true });
 
-        setMessages(prev => {
+        setMessages((prev) => {
           const newMsgs = [...prev];
           newMsgs[newMsgs.length - 1].content = aiFullText;
           return newMsgs;
         });
       }
 
-      // 🔥 Automatically speak answer if question was asked via voice
       if (isVoiceChat && aiFullText.trim()) {
         handleSpeak(updatedChat.length, aiFullText);
       }
     } catch (err) {
       console.error('Educator error:', err);
-      setMessages(prev => {
+      setMessages((prev) => {
         const newMsgs = [...prev];
-        newMsgs[newMsgs.length - 1].content = 'Sorry, I encountered an error connecting to the AI tutor. Please try again.';
+        newMsgs[newMsgs.length - 1].content =
+          'Sorry, I encountered an error connecting to the AI tutor. Please try again.';
         return newMsgs;
       });
     } finally {
       setLoading(false);
     }
   };
+
+  // Auto-Receive Mission Topic & Prompt from Dashboard Mission Cards or Study Dropzone
+  useEffect(() => {
+    if (!authReady || !auth.currentUser || hasAutoStartedRef.current) return;
+
+    if (typeof window !== 'undefined') {
+      const prefillTopic = sessionStorage.getItem('educator_prefill_topic');
+      const prefillPrompt = sessionStorage.getItem('educator_prefill_prompt');
+
+      if (prefillTopic || prefillPrompt) {
+        hasAutoStartedRef.current = true;
+        sessionStorage.removeItem('educator_prefill_topic');
+        sessionStorage.removeItem('educator_prefill_prompt');
+
+        const activeTopic = prefillTopic || 'Custom Mission Topic';
+        setIsCustomTopic(true);
+        setCustomTopicInput(activeTopic);
+        setSelectedTopic(activeTopic);
+
+        const promptToRun =
+          prefillPrompt ||
+          `Explain ${activeTopic} step-by-step with core formulas and run a 5-question diagnostic check with me.`;
+
+        handleSendMessage(undefined, false, promptToRun, activeTopic);
+      }
+    }
+  }, [authReady]);
 
   const handleSelectTopicDropdown = (val: string) => {
     if (val === 'custom') {
@@ -371,17 +442,19 @@ export default function AIEducatorPage() {
 
   const handleSetCustomTopic = () => {
     if (!customTopicInput.trim()) return;
-    setInputQuery(`Explain ${customTopicInput} step-by-step with core formulas and a practice question.`);
+    setInputQuery(
+      `Explain ${customTopicInput} step-by-step with core formulas and a practice question.`
+    );
   };
 
   const containerVariants: Variants = {
     hidden: { opacity: 0 },
-    show: { opacity: 1, transition: { staggerChildren: 0.15 } }
+    show: { opacity: 1, transition: { staggerChildren: 0.15 } },
   };
 
   const itemVariants: Variants = {
     hidden: { opacity: 0, y: 20 },
-    show: { opacity: 1, y: 0, transition: { type: 'spring', stiffness: 120, damping: 15 } }
+    show: { opacity: 1, y: 0, transition: { type: 'spring', stiffness: 120, damping: 15 } },
   };
 
   return (
@@ -391,14 +464,15 @@ export default function AIEducatorPage() {
       initial="hidden"
       animate="show"
     >
-      <motion.div variants={itemVariants} className="bg-[#A7F3D0] border-4 border-black p-8 rounded-3xl shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] flex flex-col md:flex-row md:items-center justify-between gap-6">
+      <motion.div
+        variants={itemVariants}
+        className="bg-[#A7F3D0] border-4 border-black p-8 rounded-3xl shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] flex flex-col md:flex-row md:items-center justify-between gap-6"
+      >
         <div>
           <span className="text-xs font-black uppercase tracking-wider bg-white border-2 border-black px-3 py-1 rounded-full shadow-[2px_2px_0px_0px_rgba(0,0,0,1)]">
             Fully Dynamic Guided Learning
           </span>
-          <h1 className="text-3xl sm:text-4xl font-black mt-4">
-            AI Educator 🧠✨
-          </h1>
+          <h1 className="text-3xl sm:text-4xl font-black mt-4">AI Educator 🧠✨</h1>
           <p className="font-bold text-base mt-2 text-gray-800">
             Topic-by-topic mastery sessions dynamically synced to your active Syllabus Tracker.
           </p>
@@ -414,7 +488,10 @@ export default function AIEducatorPage() {
         </motion.div>
       </motion.div>
 
-      <motion.div variants={itemVariants} className="bg-white border-4 border-black p-4 rounded-2xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <motion.div
+        variants={itemVariants}
+        className="bg-white border-4 border-black p-4 rounded-2xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+      >
         <div className="flex items-center gap-2 font-black text-xs uppercase shrink-0">
           <Sparkles className="w-4 h-4 text-amber-500 fill-amber-300" /> Lesson Focus:
         </div>
@@ -438,7 +515,13 @@ export default function AIEducatorPage() {
           </select>
 
           {isCustomTopic && (
-            <form onSubmit={(e) => { e.preventDefault(); handleSetCustomTopic(); }} className="flex items-center gap-2 flex-1">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSetCustomTopic();
+              }}
+              className="flex items-center gap-2 flex-1"
+            >
               <input
                 type="text"
                 value={customTopicInput}
@@ -460,7 +543,10 @@ export default function AIEducatorPage() {
         </div>
       </motion.div>
 
-      <motion.div variants={itemVariants} className="bg-white border-4 border-black rounded-3xl shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] flex flex-col h-[75vh] overflow-hidden relative">
+      <motion.div
+        variants={itemVariants}
+        className="bg-white border-4 border-black rounded-3xl shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] flex flex-col h-[75vh] overflow-hidden relative"
+      >
         <div className="bg-[#BFDBFE] border-b-4 border-black p-4 flex items-center justify-between">
           <div className="flex items-center gap-2 min-w-0">
             <Sparkles className="w-5 h-5 fill-black shrink-0" />
@@ -481,8 +567,12 @@ export default function AIEducatorPage() {
                 key={idx}
                 initial={{ opacity: 0, y: 15, scale: 0.95 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                transition={{ type: "spring", stiffness: 200, damping: 20 }}
-                className={`p-4 rounded-2xl border-2 border-black text-sm ${msg.role === 'user' ? 'bg-[#BFDBFE] ml-auto max-w-[85%]' : 'bg-white mr-auto max-w-[95%]'}`}
+                transition={{ type: 'spring', stiffness: 200, damping: 20 }}
+                className={`p-4 rounded-2xl border-2 border-black text-sm ${
+                  msg.role === 'user'
+                    ? 'bg-[#BFDBFE] ml-auto max-w-[85%]'
+                    : 'bg-white mr-auto max-w-[95%]'
+                }`}
               >
                 <div className="flex items-center justify-between mb-1.5">
                   <span className="text-[10px] font-black uppercase text-gray-500">
@@ -493,24 +583,39 @@ export default function AIEducatorPage() {
                       type="button"
                       onClick={() => handleSpeak(idx, msg.content)}
                       className={`p-1.5 rounded-lg border-2 border-black cursor-pointer shadow-[1px_1px_0px_0px_rgba(0,0,0,1)] transition-colors ${
-                        speakingIndex === idx ? 'bg-red-300 hover:bg-red-400' : 'bg-[#FAF8F5] hover:bg-gray-200'
+                        speakingIndex === idx
+                          ? 'bg-red-300 hover:bg-red-400'
+                          : 'bg-[#FAF8F5] hover:bg-gray-200'
                       }`}
-                      title={speakingIndex === idx ? "Stop voice" : "Read aloud"}
+                      title={speakingIndex === idx ? 'Stop voice' : 'Read aloud'}
                     >
-                      {speakingIndex === idx ? <VolumeX className="w-3.5 h-3.5 text-black" /> : <Volume2 className="w-3.5 h-3.5 text-black" />}
+                      {speakingIndex === idx ? (
+                        <VolumeX className="w-3.5 h-3.5 text-black" />
+                      ) : (
+                        <Volume2 className="w-3.5 h-3.5 text-black" />
+                      )}
                     </button>
                   )}
                 </div>
 
                 {msg.image && (
-                  <img src={msg.image} alt="User upload" className="max-w-[200px] sm:max-w-xs rounded-lg border-2 border-black mb-3 object-cover shadow-[2px_2px_0px_0px_rgba(0,0,0,1)]" />
+                  <img
+                    src={msg.image}
+                    alt="User upload"
+                    className="max-w-[200px] sm:max-w-xs rounded-lg border-2 border-black mb-3 object-cover shadow-[2px_2px_0px_0px_rgba(0,0,0,1)]"
+                  />
                 )}
 
                 {msg.role === 'user' ? (
-                  <p className="whitespace-pre-wrap leading-snug font-bold text-gray-900">{msg.content}</p>
+                  <p className="whitespace-pre-wrap leading-snug font-bold text-gray-900">
+                    {msg.content}
+                  </p>
                 ) : (
                   <div className="font-medium leading-relaxed text-black prose prose-sm prose-black max-w-none prose-p:leading-snug prose-headings:font-black prose-a:text-blue-600 prose-ul:list-disc prose-ol:list-decimal">
-                    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath] as any} rehypePlugins={[rehypeKatex] as any}>
+                    <ReactMarkdown
+                      remarkPlugins={[remarkGfm, remarkMath] as any}
+                      rehypePlugins={[rehypeKatex] as any}
+                    >
                       {formatMath(msg.content)}
                     </ReactMarkdown>
                   </div>
@@ -520,7 +625,11 @@ export default function AIEducatorPage() {
           </AnimatePresence>
 
           {loading && (
-            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex items-center gap-2 font-bold text-gray-500 pl-4 py-2">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              className="flex items-center gap-2 font-bold text-gray-500 pl-4 py-2"
+            >
               <span className="w-2 h-2 bg-black rounded-full animate-bounce"></span>
               <span className="w-2 h-2 bg-black rounded-full animate-bounce [animation-delay:0.2s]"></span>
               <span className="w-2 h-2 bg-black rounded-full animate-bounce [animation-delay:0.4s]"></span>
@@ -538,8 +647,15 @@ export default function AIEducatorPage() {
                 exit={{ opacity: 0, scale: 0.8 }}
                 className="relative inline-block w-max"
               >
-                <img src={attachedImage} alt="Preview" className="h-20 rounded-lg border-2 border-black shadow-[2px_2px_0px_0px_rgba(0,0,0,1)]" />
-                <button onClick={removeAttachedImage} className="absolute -top-2 -right-2 bg-red-400 border-2 border-black rounded-full p-1 hover:bg-red-500 transition-colors cursor-pointer shadow-[1px_1px_0px_0px_rgba(0,0,0,1)]">
+                <img
+                  src={attachedImage}
+                  alt="Preview"
+                  className="h-20 rounded-lg border-2 border-black shadow-[2px_2px_0px_0px_rgba(0,0,0,1)]"
+                />
+                <button
+                  onClick={removeAttachedImage}
+                  className="absolute -top-2 -right-2 bg-red-400 border-2 border-black rounded-full p-1 hover:bg-red-500 transition-colors cursor-pointer shadow-[1px_1px_0px_0px_rgba(0,0,0,1)]"
+                >
                   <X className="w-3 h-3 text-white font-bold" />
                 </button>
               </motion.div>
@@ -575,9 +691,13 @@ export default function AIEducatorPage() {
               className={`p-3 rounded-xl border-2 border-black shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] cursor-pointer flex items-center justify-center shrink-0 transition-colors ${
                 isListening ? 'bg-red-400 animate-pulse' : 'bg-[#A7F3D0]'
               }`}
-              title={isListening ? "Listening... click to stop" : "Click to speak"}
+              title={isListening ? 'Listening... click to stop' : 'Click to speak'}
             >
-              {isListening ? <MicOff className="w-5 h-5 text-black" /> : <Mic className="w-5 h-5 text-black" />}
+              {isListening ? (
+                <MicOff className="w-5 h-5 text-black" />
+              ) : (
+                <Mic className="w-5 h-5 text-black" />
+              )}
             </motion.button>
 
             <input
@@ -585,7 +705,9 @@ export default function AIEducatorPage() {
               type="text"
               value={inputQuery}
               onChange={(e) => setInputQuery(e.target.value)}
-              placeholder={isListening ? "Listening to your voice..." : "Ask a question or snap a photo..."}
+              placeholder={
+                isListening ? 'Listening to your voice...' : 'Ask a question or snap a photo...'
+              }
               className={`flex-1 bg-[#FAF8F5] border-2 border-black rounded-xl px-4 py-3 font-bold text-sm focus:outline-none shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] transition-colors ${
                 isListening ? 'border-red-400 placeholder:text-red-500' : ''
               }`}

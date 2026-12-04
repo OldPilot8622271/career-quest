@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import {
   Video,
@@ -87,7 +87,7 @@ export default function LectureNotesPage() {
   };
 
   const getYouTubeEmbedId = (url: string) => {
-    const regex = /(?:youtube\.com\/(?:[^\/]+\/.+\/|(?:v|e(?:mbed)?|shorts)\/|.*[?&]v=)|youtu\.be\/)([^"&?\/\s]{11})/;
+    const regex = /(?:youtube\.com\/(?:watch\?.*v=|embed\/|v\/|shorts\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i;
     const match = url.match(regex);
     return match ? match[1] : null;
   };
@@ -151,13 +151,16 @@ export default function LectureNotesPage() {
     }
   };
 
-  const handleGenerateNotes = async () => {
+  const runNotesGeneration = async (overrideYoutubeUrl?: string) => {
     if (loading) return;
-    if (inputMode === 'youtube' && !youtubeUrl.trim()) {
+    const targetUrl = overrideYoutubeUrl !== undefined ? overrideYoutubeUrl : youtubeUrl.trim();
+    const targetMode = overrideYoutubeUrl !== undefined ? 'youtube' : inputMode;
+
+    if (targetMode === 'youtube' && !targetUrl) {
       setErrorMsg('Please paste a YouTube video URL.');
       return;
     }
-    if (inputMode === 'audio' && !audioBase64) {
+    if (targetMode === 'audio' && !audioBase64) {
       setErrorMsg('Please upload an audio file or record a voice lecture first.');
       return;
     }
@@ -172,8 +175,8 @@ export default function LectureNotesPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          mode: inputMode,
-          youtubeUrl: youtubeUrl.trim(),
+          mode: targetMode,
+          youtubeUrl: targetUrl,
           audioBase64,
           audioMimeType,
           customTopic: customTopic.trim(),
@@ -186,12 +189,44 @@ export default function LectureNotesPage() {
 
       setNotesData(data.notes);
       setActiveTab('notes');
+
+      // Save flashcards & activity for Dashboard widgets
+      if (typeof window !== 'undefined' && data.notes) {
+        if (data.notes.flashcards?.length > 0) {
+          localStorage.setItem(
+            'cq_latest_flashcards',
+            JSON.stringify({
+              deckTitle: data.notes.title || 'Recent Lecture',
+              subject: data.notes.subject || 'General',
+              cards: data.notes.flashcards,
+            })
+          );
+        }
+        const today = new Date().toISOString().split('T')[0];
+        const rawLog = localStorage.getItem('cq_activity_log');
+        const log = rawLog ? JSON.parse(rawLog) : {};
+        log[today] = (log[today] || 0) + 1;
+        localStorage.setItem('cq_activity_log', JSON.stringify(log));
+      }
     } catch (err: any) {
       setErrorMsg(err.message || 'Something went wrong while generating notes.');
     } finally {
       setLoading(false);
     }
   };
+
+  // Auto-receive YouTube URL from Dashboard Study Dropzone
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const prefillUrl = sessionStorage.getItem('lecture_prefill_url');
+      if (prefillUrl) {
+        sessionStorage.removeItem('lecture_prefill_url');
+        setInputMode('youtube');
+        setYoutubeUrl(prefillUrl);
+        runNotesGeneration(prefillUrl);
+      }
+    }
+  }, []);
 
   const downloadMarkdown = () => {
     if (!notesData) return;
@@ -269,7 +304,7 @@ export default function LectureNotesPage() {
                 type="url"
                 value={youtubeUrl}
                 onChange={(e) => setYoutubeUrl(e.target.value)}
-                placeholder="https://www.youtube.com/watch?v=..."
+                placeholder="https://www.youtube.com/watch?v=... or https://youtu.be/..."
                 className="w-full bg-[#FAF8F5] border-3 border-black rounded-2xl p-4 font-bold text-sm focus:outline-none shadow-[4px_4px_0px_0px_rgba(0,0,0,1)]"
               />
             </div>
@@ -406,7 +441,7 @@ export default function LectureNotesPage() {
           whileTap={{ scale: 0.99 }}
           type="button"
           disabled={loading || isRecording}
-          onClick={handleGenerateNotes}
+          onClick={() => runNotesGeneration()}
           className="w-full bg-[#FDE047] hover:bg-yellow-300 border-4 border-black py-4 rounded-2xl font-black text-lg uppercase flex items-center justify-center gap-2 shadow-[6px_6px_0px_0px_rgba(0,0,0,1)] disabled:opacity-50 cursor-pointer"
         >
           {loading ? (

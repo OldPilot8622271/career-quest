@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion, Variants, AnimatePresence } from 'framer-motion';
 import {
@@ -154,9 +154,10 @@ export default function PaperAnalyzerPage() {
     setErrorMsg(null);
   };
 
-  const extractSubjectQuestions = async (subjectName: string) => {
+  const extractSubjectQuestions = async (subjectName: string, imagesOverride?: string[]) => {
+    const activeImages = imagesOverride || base64Images;
     setSelectedSubject(subjectName);
-    if (subjectCache[subjectName]) return;
+    if (!imagesOverride && subjectCache[subjectName]) return;
 
     setLoadingSubject(true);
     setErrorMsg(null);
@@ -166,7 +167,7 @@ export default function PaperAnalyzerPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          images: base64Images,
+          images: activeImages,
           subject: subjectName,
           mode: 'extract',
         }),
@@ -189,8 +190,9 @@ export default function PaperAnalyzerPage() {
     }
   };
 
-  const scanPaperSubjects = async () => {
-    if (base64Images.length === 0 || detecting || loadingSubject) return;
+  const scanPaperSubjects = async (imagesOverride?: string[]) => {
+    const activeImages = imagesOverride || base64Images;
+    if (activeImages.length === 0 || detecting || loadingSubject) return;
 
     setDetecting(true);
     setErrorMsg(null);
@@ -202,7 +204,7 @@ export default function PaperAnalyzerPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          images: base64Images,
+          images: activeImages,
           mode: 'detect',
         }),
       });
@@ -219,13 +221,47 @@ export default function PaperAnalyzerPage() {
       setOverallSummary(data.analysis?.paperSummary || '');
       setDetecting(false);
 
-      await extractSubjectQuestions(subjects[0]);
+      // Log activity for Dashboard Streak Heatmap
+      if (typeof window !== 'undefined') {
+        const today = new Date().toISOString().split('T')[0];
+        const rawLog = localStorage.getItem('cq_activity_log');
+        const log = rawLog ? JSON.parse(rawLog) : {};
+        log[today] = (log[today] || 0) + 1;
+        localStorage.setItem('cq_activity_log', JSON.stringify(log));
+      }
+
+      await extractSubjectQuestions(subjects[0], activeImages);
     } catch (err: any) {
       console.error('Failed to scan paper:', err);
       setErrorMsg(err.message || 'Failed to scan the files. Please try again.');
       setDetecting(false);
     }
   };
+
+  // Auto-receive dropped exam paper from Dashboard Study Dropzone
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const raw = sessionStorage.getItem('analyzer_prefill_file');
+      if (raw) {
+        sessionStorage.removeItem('analyzer_prefill_file');
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed.base64) {
+            const initialImages = [parsed.base64];
+            setBase64Images(initialImages);
+            setPreviews([
+              parsed.isPdf
+                ? 'https://upload.wikimedia.org/wikipedia/commons/8/87/PDF_file_icon.svg'
+                : parsed.base64,
+            ]);
+            scanPaperSubjects(initialImages);
+          }
+        } catch (e) {
+          console.error('Prefill parse error:', e);
+        }
+      }
+    }
+  }, []);
 
   const fetchExplanation = async (index: number) => {
     if (!currentAnalysis || explainingIdx !== null || !selectedSubject) return;
@@ -387,7 +423,7 @@ export default function PaperAnalyzerPage() {
             <motion.button
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
-              onClick={scanPaperSubjects}
+              onClick={() => scanPaperSubjects()}
               disabled={base64Images.length === 0 || detecting || loadingSubject}
               className="w-full bg-[#A7F3D0] border-4 border-black py-4 rounded-2xl font-black text-lg flex items-center justify-center gap-2 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] disabled:opacity-50 cursor-pointer transition-all hover:shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] text-black mt-2"
             >

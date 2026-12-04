@@ -4,7 +4,7 @@ export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
 
 function extractYouTubeId(url: string): string | null {
-  const regex = /(?:youtube\.com\/(?:[^\/]+\/.+\/|(?:v|e(?:mbed)?|shorts)\/|.*[?&]v=)|youtu\.be\/)([^"&?\/\s]{11})/;
+  const regex = /(?:youtube\.com\/(?:watch\?.*v=|embed\/|v\/|shorts\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i;
   const match = url.match(regex);
   return match ? match[1] : null;
 }
@@ -212,14 +212,12 @@ Return ONLY a valid JSON object matching this exact schema (no markdown code blo
       throw new Error('Empty response received from Groq AI.');
     }
 
-    // Clean up markdown code blocks if present
     rawJson = rawJson.replace(/```json/gi, '').replace(/```/gi, '').trim();
 
     let parsedNotes;
     try {
       parsedNotes = JSON.parse(rawJson);
     } catch (parseErr) {
-      // Robust sanitizer: automatically escape single backslashes before letters/symbols
       try {
         const sanitized = rawJson
           .replace(/[\u0000-\u001F]+/g, ' ')

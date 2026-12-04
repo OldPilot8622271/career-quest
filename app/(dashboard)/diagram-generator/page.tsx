@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Compass,
@@ -12,7 +13,9 @@ import {
   Sparkles,
   Download,
   HelpCircle,
-  Info
+  Info,
+  Bot,
+  ArrowRight
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -29,6 +32,7 @@ interface DiagramResult {
 }
 
 export default function DiagramGeneratorPage() {
+  const router = useRouter();
   const [questionText, setQuestionText] = useState('');
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [loadingMode, setLoadingMode] = useState<'hint' | 'diagram' | null>(null);
@@ -37,6 +41,7 @@ export default function DiagramGeneratorPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const hasTriggeredPrefill = useRef(false);
 
   const formatMath = (text: string) => {
     if (!text) return '';
@@ -57,7 +62,25 @@ export default function DiagramGeneratorPage() {
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
-  const triggerGeneration = async (textToUse: string, mode: 'hint' | 'diagram', imageToUse: string | null = null) => {
+  const logDiagramActivity = () => {
+    if (typeof window === 'undefined') return;
+    try {
+      const today = new Date().toISOString().split('T')[0];
+      const rawLog = localStorage.getItem('cq_activity_log');
+      const log = rawLog ? JSON.parse(rawLog) : {};
+      log[today] = (log[today] || 0) + 1;
+      localStorage.setItem('cq_activity_log', JSON.stringify(log));
+
+      const currentXp = Number(localStorage.getItem('cq_boss_bonus_xp') || '0');
+      localStorage.setItem('cq_boss_bonus_xp', String(currentXp + 4));
+    } catch {}
+  };
+
+  const triggerGeneration = async (
+    textToUse: string,
+    mode: 'hint' | 'diagram',
+    imageToUse: string | null = null
+  ) => {
     if ((!textToUse.trim() && !imageToUse) || loadingMode !== null) return;
 
     setLoadingMode(mode);
@@ -79,6 +102,7 @@ export default function DiagramGeneratorPage() {
 
       setResult(data);
       setActiveView(mode);
+      logDiagramActivity();
     } catch (err: any) {
       setErrorMsg(err.message || 'Something went wrong. Please try again.');
     } finally {
@@ -86,17 +110,29 @@ export default function DiagramGeneratorPage() {
     }
   };
 
-  // Check if a question was sent from Paper Analyzer
+  // Auto-receive question from Dashboard Study Dropzone or Paper Analyzer
   useEffect(() => {
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && !hasTriggeredPrefill.current) {
       const prefill = sessionStorage.getItem('diagram_prefill_question');
       if (prefill) {
+        hasTriggeredPrefill.current = true;
         sessionStorage.removeItem('diagram_prefill_question');
         setQuestionText(prefill);
         triggerGeneration(prefill, 'diagram', null);
       }
     }
   }, []);
+
+  const sendToCounsellor = () => {
+    if (!questionText.trim()) return;
+    if (typeof window !== 'undefined') {
+      sessionStorage.setItem(
+        'counsellor_prefill_prompt',
+        `Please give me a complete, step-by-step mathematical solution and conceptual breakdown for this problem: ${questionText.trim()}`
+      );
+    }
+    router.push('/counsellor?from=diagram-lab');
+  };
 
   const downloadSVG = () => {
     if (!result?.svgCode) return;
@@ -248,11 +284,20 @@ export default function DiagramGeneratorPage() {
             className="space-y-6"
           >
             {activeView === 'hint' && (
-              <div className="bg-[#BFDBFE] border-4 border-black p-6 rounded-3xl shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] space-y-3">
-                <div className="flex items-center justify-between">
+              <div className="bg-[#BFDBFE] border-4 border-black p-6 rounded-3xl shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="bg-white border-2 border-black px-3 py-1 rounded-full text-xs font-black uppercase flex items-center gap-1.5 shadow-[2px_2px_0px_0px_rgba(0,0,0,1)]">
-                    <HelpCircle className="w-4 h-4 text-amber-500" /> Conceptual Hint
+                    <HelpCircle className="w-4 h-4 text-amber-500" /> Conceptual Hint (+4 Boss XP)
                   </span>
+                  {questionText.trim() && (
+                    <button
+                      type="button"
+                      onClick={sendToCounsellor}
+                      className="bg-[#FF8A65] hover:bg-[#ff7449] border-2 border-black px-3.5 py-1.5 rounded-xl font-black text-xs uppercase flex items-center gap-1.5 cursor-pointer shadow-[2px_2px_0px_0px_rgba(0,0,0,1)]"
+                    >
+                      <Bot className="w-4 h-4" /> Solve Step-by-Step with AI <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
                 <div className="font-bold text-base leading-relaxed bg-white border-2 border-black p-4 rounded-2xl">
                   <ReactMarkdown
@@ -297,15 +342,26 @@ export default function DiagramGeneratorPage() {
                   <>
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b-4 border-black pb-4">
                       <span className="bg-[#A7F3D0] border-2 border-black px-3 py-1 rounded-full text-xs font-black uppercase shadow-[2px_2px_0px_0px_rgba(0,0,0,1)]">
-                        Generated Problem Figure
+                        Generated Problem Figure (+4 Boss XP)
                       </span>
-                      <button
-                        type="button"
-                        onClick={downloadSVG}
-                        className="bg-[#FAF8F5] hover:bg-gray-200 border-2 border-black px-3 py-1.5 rounded-xl font-black text-xs uppercase flex items-center gap-1.5 cursor-pointer shadow-[2px_2px_0px_0px_rgba(0,0,0,1)]"
-                      >
-                        <Download className="w-4 h-4" /> Download SVG
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {questionText.trim() && (
+                          <button
+                            type="button"
+                            onClick={sendToCounsellor}
+                            className="bg-[#FF8A65] hover:bg-[#ff7449] border-2 border-black px-3 py-1.5 rounded-xl font-black text-xs uppercase flex items-center gap-1.5 cursor-pointer shadow-[2px_2px_0px_0px_rgba(0,0,0,1)]"
+                          >
+                            <Bot className="w-4 h-4" /> Full Solution in Counsellor
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={downloadSVG}
+                          className="bg-[#FAF8F5] hover:bg-gray-200 border-2 border-black px-3 py-1.5 rounded-xl font-black text-xs uppercase flex items-center gap-1.5 cursor-pointer shadow-[2px_2px_0px_0px_rgba(0,0,0,1)]"
+                        >
+                          <Download className="w-4 h-4" /> Download SVG
+                        </button>
+                      </div>
                     </div>
 
                     <div
